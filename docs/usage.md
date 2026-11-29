@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [下载安装](https://github.com/Zhong0118/InkPin/releases/latest)
 
-本文按 1.4.0 编写。
+本文按 1.4.1 编写。
 
 ## 快速速记
 
@@ -78,26 +78,25 @@
 
 ## 本地 MCP
 
-安装 **Node.js 22+**，保持 **InkPin 1.2.0 或更新版本运行**，并从本仓库取得 [scripts/pinnote-mcp.mjs](../scripts/pinnote-mcp.mjs)。脚本无额外 Node 依赖，也可单独下载后保存。
+需要 **Node.js 18+**，并保持 **InkPin 运行**。MCP 脚本随应用一起安装（macOS 在 `InkPin.app/Contents/Resources/mcp/pinnote-mcp.mjs`），不用再单独下载。
 
 在“设置 → 集成”启用本地 MCP。默认关闭；启用后默认只读、仅普通便签，可自行开启写入和全部范围。设置中可查看最近连接和 agent 修改记录：某张便签最新的一次 agent 修改且之后没有其他改动时，按钮为“撤销这次修改”；更早的记录为“恢复到此前版本”，会先说明影响（覆盖之后的修改、桌面便签收回中心）并保存当前草稿，替换前的版本会作为“恢复前的版本”留在列表里，可以再恢复回来。
 
-MCP 客户端配置示例，替换为脚本的绝对路径：
+### 接入 AI 客户端
 
-```json
-{
-  "mcpServers": {
-    "pinnote": {
-      "command": "node",
-      "args": ["/absolute/path/InkPin/scripts/pinnote-mcp.mjs"]
-    }
-  }
-}
-```
+“设置 → 集成 → 接入 AI 客户端”里：
 
-Windows 路径可写作 `C:/Users/you/InkPin/scripts/pinnote-mcp.mjs`。脚本自动查找应用数据目录中的 `com.pinnote.app/mcp-connection.json`；也可以把设置页的连接文件完整路径作为第二个参数，或设置 `PINNOTE_CONNECTION_FILE`。
+- **复制接入提示词**：粘贴给任意一个 agent（Claude Code、Codex 等）。提示词已经填好 Node.js、脚本和连接文件的绝对路径；agent 会先自检脚本，再检查本机装了哪些客户端，只给已安装的写入用户级配置（已有的 pinnote/inkpin 条目会更新而不是重复添加，手改文件前先备份），最后列出还需要你手动做的事。没装的客户端会跳过，不会替它创建配置。
+- **逐个客户端**：列表显示 Claude Code、Codex、OpenCode、Antigravity、WorkBuddy、Pi 是“已接入”“已安装”还是“未检测到”，展开可复制对应的命令或配置片段。Claude Code、Codex、Pi 用各自的 `mcp add` 命令；OpenCode、Antigravity、WorkBuddy 需要把片段合并进配置文件。WorkBuddy 改完要重启并点“信任”。
+- **复制通用 JSON**：其他支持 `mcpServers` 的客户端（如 Cursor、Claude Desktop）直接使用。
 
-支持 stdio MCP `2024-11-05`。桥接仅绑定 `127.0.0.1` 随机端口，每次启动换令牌，macOS 连接文件权限 `0600`。外部脚本只读连接描述，所有便签操作经过应用服务，不直接改写数据文件；应用未运行或集成关闭会返回明确错误。
+配好后在 agent 里用自然语言说即可，例如“把刚才的结论记到驻墨”“搜一下驻墨里关于报销的便签”“明早 9 点提醒我看这张便签”。不需要另外改系统提示词：工具说明随 MCP 一起提供，支持服务说明的客户端还会读到使用约定。
+
+应用从“下载”文件夹或磁盘映像里直接打开时，macOS 会让它从临时路径运行，设置页会提示先移到“应用程序”文件夹，否则写进配置的路径之后会失效。
+
+手动配置时，脚本的第二个参数是连接文件路径；省略时自动查找应用数据目录中的 `com.pinnote.app/mcp-connection.json`，也可以设置 `PINNOTE_CONNECTION_FILE`。
+
+支持 stdio MCP `2024-11-05`、`2025-03-26` 和 `2025-06-18`。桥接仅绑定 `127.0.0.1` 随机端口，每次启动换令牌，macOS 连接文件权限 `0600`。外部脚本只读连接描述，所有便签操作经过应用服务，不直接改写数据文件；应用未运行或集成关闭会返回明确错误。
 
 工具包括 `search_notes`、`read_note`、`create_note`、`append_note`、`update_note`、`archive_note`、`trash_note`、`restore_note`、`set_reminder`、`cancel_reminder`、`open_note`。
 

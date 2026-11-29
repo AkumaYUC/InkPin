@@ -1140,6 +1140,7 @@ pub fn run() {
             backup::set_capture_protection,
             reminders::reminder_permission,
             integration::integration_status,
+            integration::integration_setup,
             integration::integration_configure,
             load_templates,
             upsert_template,
