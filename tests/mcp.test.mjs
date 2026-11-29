@@ -15,11 +15,18 @@ async function request(file,messages){
 test('MCP stdio initializes, lists tools and reports offline app clearly',async()=>{
   const replies=await request('/missing/pinnote-connection.json',[{method:'initialize'},{method:'tools/list'},{method:'tools/call',params:{name:'search_notes',arguments:{query:'test'}}}]);
   assert.equal(replies[0].result.serverInfo.name,'pinnote');
+  assert.equal(replies[0].result.protocolVersion,'2024-11-05');
+  assert.match(replies[0].result.instructions,/expectedRevision/);
   assert.equal(replies[1].result.tools.length,11);
   const createTool = replies[1].result.tools.find(t => t.name === 'create_note');
   assert.ok(createTool.inputSchema.properties.tags && createTool.inputSchema.properties.theme && createTool.inputSchema.properties.placement);
   assert.equal(replies[2].result.isError,true);
   assert.match(replies[2].result.content[0].text,/PINNOTE_UNAVAILABLE/);
+});
+test('MCP answers with the client protocol version when supported',async()=>{
+  const [known,unknown]=await request('/missing/pinnote-connection.json',[{method:'initialize',params:{protocolVersion:'2025-06-18'}},{method:'initialize',params:{protocolVersion:'1999-01-01'}}]);
+  assert.equal(known.result.protocolVersion,'2025-06-18');
+  assert.equal(unknown.result.protocolVersion,'2024-11-05');
 });
 test('MCP connects over loopback and propagates version conflicts',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'pinnote-mcp-'));

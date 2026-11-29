@@ -8,6 +8,16 @@ import { join } from 'node:path';
 const connectionFile=process.argv[2] ?? process.env.PINNOTE_CONNECTION_FILE ?? join(
   process.platform==='darwin'?join(homedir(),'Library','Application Support'):process.platform==='win32'?(process.env.APPDATA??''):join(homedir(),'.local','share'),
   'com.pinnote.app','mcp-connection.json');
+const PROTOCOLS=['2025-06-18','2025-03-26','2024-11-05'];
+// Shown to clients that surface server instructions, so the agent knows when and how to use InkPin.
+const INSTRUCTIONS=[
+  'InkPin is the user\'s desktop sticky-note app (notes are Markdown; tasks are "- [ ]" items).',
+  'Use it when the user asks to jot down, remember, look up, update or remind about notes, to-dos or ideas, or mentions InkPin / 便签 / 驻墨.',
+  'Search or read first. Every write needs the note\'s current revision as expectedRevision; on VERSION_CONFLICT read again, on EDITOR_BUSY wait and retry.',
+  'Prefer append_note for adding to an existing note. Reminder "at" is a future Unix time in milliseconds.',
+  'New notes stay in the center unless the user asks for one on the desktop; call open_note only when the user asks to open it.',
+  'READ_ONLY or INTEGRATION_DISABLED means the user must change Settings → Integration in InkPin; tell them instead of retrying.',
+].join('\n');
 const str={type:'string'}, num={type:'integer'};
 const tools=[
   ['search_notes','Search note titles and content',{query:str},[]],
@@ -38,7 +48,12 @@ async function handle(message){
   if(message.id===undefined)return;
   const reply={jsonrpc:'2.0',id:message.id};
   switch(message.method){
-    case 'initialize': reply.result={protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'pinnote',version:'1.0.0'}};break;
+    case 'initialize':{
+      // Answer with the client's version when we speak it; the tool surface is the same in all three.
+      const asked=message.params?.protocolVersion;
+      reply.result={protocolVersion:PROTOCOLS.includes(asked)?asked:PROTOCOLS.at(-1),capabilities:{tools:{}},serverInfo:{name:'pinnote',title:'InkPin',version:'1.1.0'},instructions:INSTRUCTIONS};
+      break;
+    }
     case 'ping': reply.result={};break;
     case 'tools/list':reply.result={tools};break;
     case 'tools/call':{

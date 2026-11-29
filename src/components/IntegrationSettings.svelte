@@ -4,6 +4,7 @@
  import { flushNoteSave, loadNotes, noteOperation, type NotesFile, type PinNote } from '$lib/notesStore';
  import { findNoteWindow } from '$lib/noteWindows';
  import { requestWindowVisibility } from '$lib/windowVisibility';
+ import { clientGuides, mcpServersJson, setupPrompt, type ClientId, type McpPaths } from '$lib/mcpSetup';
  type Entry = NonNullable<NotesFile['history']>[number];
  let settings=$state({enabled:false,write:false,scope:'active',connectionFile:'',lastConnectedAt:null as number|null,listening:false});
  let history=$state<Entry[]>([]);let notes=$state<Record<string,PinNote>>({});let status=$state('');let busy=$state(false);
@@ -17,7 +18,24 @@
    }catch(e){status=String(e);}
  }
  // Polls only while this view is shown and the window is visible.
- onMount(()=>{void refresh();const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},5000);return()=>clearInterval(timer);});
+ onMount(()=>{
+   void refresh();void loadSetup();
+   const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},5000);
+   // Re-check clients when coming back, e.g. after an agent finished configuring them.
+   const back=()=>{if(document.visibilityState==='visible')void loadSetup();};
+   document.addEventListener('visibilitychange',back);window.addEventListener('focus',back);
+   return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',back);window.removeEventListener('focus',back);};
+ });
+ type Setup={connectionFile:string;scriptFile:string|null;nodePath:string;translocated:boolean;clients:{id:ClientId;installed:boolean;configured:boolean}[]};
+ let setup=$state<Setup|null>(null);let openClient=$state<ClientId|''>('');
+ const windows=typeof navigator!=='undefined'&&/Win/.test(navigator.platform);
+ const paths=$derived<McpPaths|null>(setup?.scriptFile?{node:setup.nodePath,script:setup.scriptFile,connection:setup.connectionFile,windows}:null);
+ const guides=$derived(paths?clientGuides(paths):[]);
+ async function loadSetup(){try{setup=await invoke<Setup>('integration_setup');}catch(e){status=`无法读取接入信息：${e}`;}}
+ function clientState(id:ClientId){const c=setup?.clients.find(x=>x.id===id);return c?.configured?'已接入':c?.installed?'已安装':'未检测到';}
+ async function copy(text:string,done:string){
+   try{await navigator.clipboard.writeText(text);status=done;}catch{status='复制失败，请手动选中复制';}
+ }
  async function save(){try{await invoke('integration_configure',{enabled:settings.enabled,write:settings.write,scope:settings.scope});status='设置已保存';await refresh();}catch(e){status=`未保存：${e}`;}}
  /** The newest change to a note that nothing has changed since can simply be undone. */
  function isLatest(item:Entry){
@@ -47,42 +65,40 @@
    }catch(e){status=`未恢复：${e}`;}
    finally{busy=false;}
  }
-  async function copyMcpConfig() {
-    const snippet = JSON.stringify({
-      mcpServers: {
-        pinnote: {
-          command: 'node',
-          args: ['scripts/pinnote-mcp.mjs', settings.connectionFile],
-        },
-      },
-    }, null, 2);
-    try {
-      await navigator.clipboard.writeText(snippet);
-      status = '已复制 MCP 配置 JSON（将 scripts/pinnote-mcp.mjs 替换为实际脚本路径即可使用）';
-    } catch {
-      status = '复制失败，请手动复制下方连接文件路径';
-    }
-  }
-  async function copyConnectionPath() {
-    try {
-      await navigator.clipboard.writeText(settings.connectionFile);
-      status = '已复制连接文件路径';
-    } catch {
-      status = '复制失败，请手动选中路径';
-    }
-  }
 </script>
 <section>
  <label class="row"><span>启用本地 MCP</span><input type="checkbox" role="switch" bind:checked={settings.enabled} onchange={save}/></label>
  <label class="row"><span>允许客户端修改便签</span><input type="checkbox" role="switch" bind:checked={settings.write} onchange={save}/></label>
  <label class="row"><span>读写范围</span><select bind:value={settings.scope} onchange={save}><option value="active">普通便签</option><option value="all">全部（含归档与回收站）</option></select></label>
  <p class="state" class:on={settings.enabled&&settings.listening}><i></i>{settings.enabled&&settings.listening?'本机连接已就绪':'集成已关闭'}{settings.lastConnectedAt?` · 最近连接 ${new Date(settings.lastConnectedAt).toLocaleString()}`:''}</p>
- <p>连接时请保持驻墨运行，可收进托盘。客户端通过 Node.js 运行脚本 <code>scripts/pinnote-mcp.mjs</code></p>
- <code>{settings.connectionFile}</code>
+ <h3>接入 AI 客户端</h3>
+ <p>复制提示词，发给任意一个 agent（如 Claude Code、Codex）。它会检查本机装了哪些客户端，只给装了的逐个配好，最后列出还需要你手动做的事。路径已自动填入。</p>
+ {#if setup?.translocated}<p class="warn">驻墨正从临时位置运行（下载目录或磁盘映像）。请先把它拖进“应用程序”文件夹并重新打开，否则写进配置的路径之后会失效。</p>{/if}
+ {#if setup&&!setup.scriptFile}<p class="warn">没有找到内置的 MCP 脚本，请重新安装驻墨。</p>{/if}
+ {#if paths&&!/[\\/]/.test(paths.node)}<p class="warn">没找到 Node.js（需要 18 或更新版本）。提示词会让 agent 先找到它；没装的话请先安装。</p>{/if}
  <div class="copy-actions">
-   <button type="button" class="copy-button" onclick={() => void copyMcpConfig()}>复制 MCP 配置</button>
-   <button type="button" class="copy-button secondary" onclick={() => void copyConnectionPath()}>复制连接文件路径</button>
+   <button type="button" class="copy-button" disabled={!paths} onclick={() => paths&&void copy(setupPrompt(paths),'已复制接入提示词，粘贴给任意 agent 即可')}>复制接入提示词</button>
+   <button type="button" class="copy-button secondary" disabled={!paths} onclick={() => paths&&void copy(mcpServersJson(paths),'已复制通用 mcpServers 配置')}>复制通用 JSON</button>
  </div>
+ <div class="clients">
+   {#each guides as g(g.id)}
+     {@const state=clientState(g.id)}
+     <div class="client" class:open={openClient===g.id}>
+       <button type="button" class="client-head" aria-expanded={openClient===g.id} onclick={()=>openClient=openClient===g.id?'':g.id}>
+         <span>{g.name}</span><small class="badge" class:on={state==='已接入'} class:seen={state==='已安装'}>{state}</small>
+       </button>
+       {#if openClient===g.id}
+         <div class="client-body">
+           <small>{g.kind==='command'?'在终端运行':'合并进'} · {g.where}{g.after?` · 之后${g.after}`:''}</small>
+           <pre>{g.snippet}</pre>
+           <button type="button" onclick={()=>void copy(g.snippet,`已复制 ${g.name} 的${g.kind==='command'?'命令':'配置'}`)}>复制</button>
+         </div>
+       {/if}
+     </div>
+   {/each}
+ </div>
+ <p>配好后保持驻墨运行（可收进托盘），在 agent 里直接用自然语言说，比如“把刚才的结论记到驻墨”“搜一下驻墨里关于报销的便签”“明早 9 点提醒我看这张便签”。</p>
+ <code>{settings.connectionFile}</code>
  <p>客户端可用标签和颜色新建便签，也可直接放到桌面。修改需要当前版本，便签有未保存的草稿时不能写入。最多保留 100 条可恢复记录。</p>
  <h3>客户端修改记录</h3>
  {#each history as item(item.at)}
@@ -106,4 +122,12 @@
  .copy-button:hover{background:var(--accent-soft-strong)}
  .copy-button.secondary{background:var(--surface-raised);color:var(--text)}
  .copy-button.secondary:hover{background:var(--hover-strong)}
+ .warn{color:var(--text);background:var(--accent-soft);border-radius:var(--radius-sm);padding:6px 9px}
+ .clients{margin:8px 0 10px;border-top:1px solid var(--hairline)}
+ .client{border-bottom:1px solid var(--hairline)}
+ .client-head{display:flex;width:100%;align-items:center;justify-content:space-between;padding:9px 2px;color:var(--text);font-size:13px;border-radius:0}
+ .client-head:hover{background:var(--hover)}
+ .badge{display:inline;font-size:11px;color:var(--subtle)}.badge.seen{color:var(--muted)}.badge.on{color:var(--accent)}
+ .client-body{padding:0 2px 10px;display:grid;gap:6px;justify-items:start}
+ pre{margin:0;width:100%;box-sizing:border-box;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-raised);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px;color:var(--text);user-select:text}
 </style>

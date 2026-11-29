@@ -210,6 +210,105 @@ pub fn integration_status(app: AppHandle) -> Result<Value, String> {
     Ok(settings)
 }
 
+/// What the "connect an agent" panel needs: where the adapter and Node live, and which
+/// clients are present. Async so the one-time shell lookup never blocks the UI thread.
+#[tauri::command]
+pub async fn integration_setup(app: AppHandle) -> Result<Value, String> {
+    let mut settings = json!({});
+    settings["connectionFile"] = json!(data_file(&app, "mcp-connection.json")?.to_string_lossy());
+    let script = script_file(&app);
+    settings["scriptFile"] = json!(script.as_ref().map(|p| p.to_string_lossy().to_string()));
+    // A quarantined app launched from Downloads or a disk image runs from a random,
+    // read-only copy whose path disappears; a config pointing there breaks later.
+    settings["translocated"] = json!(script
+        .as_ref()
+        .is_some_and(|p| p.to_string_lossy().contains("/AppTranslocation/")));
+    settings["nodePath"] = json!(node_path());
+    settings["clients"] = clients(&app);
+    Ok(settings)
+}
+
+/// The stdio adapter shipped inside the app bundle (falls back to the repo copy in dev).
+fn script_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let bundled = app
+        .path()
+        .resolve("mcp/pinnote-mcp.mjs", tauri::path::BaseDirectory::Resource)
+        .ok()
+        .filter(|p| p.is_file());
+    #[cfg(debug_assertions)]
+    let bundled = bundled.or_else(|| {
+        Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/pinnote-mcp.mjs"))
+            .filter(|p| p.is_file())
+            .and_then(|p| p.canonicalize().ok())
+    });
+    bundled
+}
+
+/// Absolute Node.js path, so clients started from the Dock (with a bare PATH) still find it.
+/// Looked up once; falls back to plain `node`.
+fn node_path() -> String {
+    static NODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NODE.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+            let found = std::process::Command::new(shell)
+                .args(["-lc", "command -v node"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .and_then(|out| out.lines().last().map(|l| l.trim().to_string()))
+                .filter(|p| p.starts_with('/') && std::path::Path::new(p).is_file());
+            if let Some(path) = found {
+                return path;
+            }
+            for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+                if std::path::Path::new(candidate).is_file() {
+                    return candidate.into();
+                }
+            }
+        }
+        "node".into()
+    })
+    .clone()
+}
+
+/// Which agent clients look installed (their home folder exists) and which already
+/// mention the adapter in a user-level config file.
+fn clients(app: &AppHandle) -> Value {
+    let Ok(home) = app.path().home_dir() else { return json!([]) };
+    let pi_dir = std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".pi/agent"));
+    let list: [(&str, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>); 6] = [
+        ("claude", vec![home.join(".claude"), home.join(".claude.json")], vec![home.join(".claude.json")]),
+        ("codex", vec![home.join(".codex")], vec![home.join(".codex/config.toml")]),
+        (
+            "opencode",
+            vec![home.join(".config/opencode"), home.join(".opencode")],
+            vec![home.join(".config/opencode/opencode.json"), home.join(".config/opencode/opencode.jsonc")],
+        ),
+        (
+            "antigravity",
+            vec![home.join(".gemini/antigravity"), home.join(".gemini/config")],
+            vec![home.join(".gemini/config/mcp_config.json"), home.join(".gemini/antigravity/mcp_config.json")],
+        ),
+        ("workbuddy", vec![home.join(".workbuddy")], vec![home.join(".workbuddy/mcp.json")]),
+        ("pi", vec![pi_dir.clone()], vec![pi_dir.join("mcp.json")]),
+    ];
+    json!(list
+        .iter()
+        .map(|(id, homes, configs)| {
+            let configured = configs.iter().any(|file| {
+                std::fs::read_to_string(file).is_ok_and(|text| text.contains("pinnote-mcp"))
+            });
+            json!({"id": id, "installed": configured || homes.iter().any(|p| p.exists()), "configured": configured})
+        })
+        .collect::<Vec<_>>())
+}
+
 #[tauri::command]
 pub fn integration_configure(
     app: AppHandle,
