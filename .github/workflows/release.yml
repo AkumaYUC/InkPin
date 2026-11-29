@@ -107,4 +107,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file RELEASE_NOTES.md --draft=false --latest
+        run: |
+          # RELEASE_NOTES.md keeps every version, newest first; publish only the top section.
+          awk '/^# /{n++; if(n>1) exit} {print}' RELEASE_NOTES.md > release-body.md
+          grep -q "${RELEASE_TAG#v}" <(head -1 release-body.md) || { echo "RELEASE_NOTES.md does not start with ${RELEASE_TAG#v}"; exit 1; }
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-body.md --draft=false --latest
