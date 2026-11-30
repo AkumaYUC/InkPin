@@ -7,9 +7,9 @@
 <p align="center">macOS 和 Windows 上的本地 Markdown 便签。把正在用的便签贴在桌面，腾位置时就收到屏幕边缘。</p>
 <p align="center">
   <a href="https://github.com/Zhong0118/InkPin/releases/latest"><strong>下载安装</strong></a> ·
-  <a href="https://zhong0118.github.io/InkPin/guide/">使用指南</a> ·
+  <a href="https://inkpin.moclab.top/guide/">使用指南</a> ·
   <a href="RELEASE_NOTES.md">更新记录</a> ·
-  <a href="https://zhong0118.github.io/InkPin/">产品站</a>
+  <a href="https://inkpin.moclab.top/">产品站</a>
 </p>
 
 > 下文和截图展示 1.4.0。安装包的版本以 [Releases](https://github.com/Zhong0118/InkPin/releases/latest) 为准。
