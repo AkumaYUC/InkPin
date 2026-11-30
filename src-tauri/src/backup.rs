@@ -64,9 +64,10 @@ fn names(dir: &Path) -> Vec<String> {
 /// Copy `notes.json` unless an unchanged or recent (`force`: identical only) copy exists.
 /// Must be called with the notes lock held. Returns the new file name.
 fn snapshot(app: &AppHandle, force: bool, suffix: &str) -> Result<Option<String>, String> {
-    let Some(raw) = crate::read_optional(data_file(app, "notes.json")?)? else {
+    let Some(bytes) = notes::snapshot_bytes(&data_dir(app)?)? else {
         return Ok(None);
     };
+    let raw = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     let dir = folder(app)?;
     let mut existing = names(&dir);
     existing.sort_by_key(|n| parse_name(n).map_or(0, |(at, _)| at));
@@ -103,6 +104,9 @@ pub fn start(app: AppHandle) {
             }
             // After the backup, so whatever is emptied from the trash is still in it.
             let _ = notes::empty_expired_trash(&app);
+            if let Err(error) = crate::external_backup::scheduled(app.clone()).await {
+                eprintln!("自动完整备份：{error}");
+            }
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
         }
     });
@@ -283,7 +287,11 @@ pub fn save_note_image(app: AppHandle, ext: String, bytes: Vec<u8>) -> Result<St
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建图片目录：{e}"))?;
     let filename = format!("{}.{normalized}", uuid::Uuid::new_v4());
     let path = dir.join(&filename);
-    std::fs::write(&path, bytes).map_err(|e| format!("无法保存图片：{e}"))?;
+    // Publish a complete image so concurrent backup cannot capture a partial file.
+    use std::io::Write;
+    let mut pending = tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("无法保存图片：{e}"))?;
+    pending.write_all(&bytes).and_then(|()| pending.as_file().sync_all()).map_err(|e| format!("无法保存图片：{e}"))?;
+    pending.persist_noclobber(&path).map_err(|e| format!("无法保存图片：{e}"))?;
     Ok(format!("assets/{filename}"))
 }
 

@@ -90,12 +90,12 @@ fn stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-fn remember(path: &std::path::Path, file: &Value) {
+fn remember(path: &std::path::Path, file: Value) {
     if let (Some(stamp), Ok(mut cache)) = (stamp(path), CACHE.lock()) {
         *cache = Some(Cached {
             path: path.to_path_buf(),
             stamp,
-            file: file.clone(),
+            file,
         });
     }
 }
@@ -107,29 +107,85 @@ pub fn forget() {
     }
 }
 
-/// Atomically writes the notes file and keeps the in-memory copy authoritative.
+const GENERATION: &str = "_geometryGeneration";
+const WINDOWS: &str = "notes-windows.json";
+
+// A checkpoint contains all windows. Its new generation invalidates the previous
+// overlay in the same atomic rename, including after a crash before cleanup.
+fn checkpoint(path: &std::path::Path, file: &mut Value) -> Result<(), String> {
+    file[GENERATION] = json!(uuid::Uuid::new_v4().to_string());
+    atomic_write(path.to_owned(), file.to_string())?;
+    let _ = std::fs::remove_file(path.with_file_name(WINDOWS));
+    Ok(())
+}
+
+fn windows(path: &std::path::Path, file: &Value) -> Result<Value, String> {
+    if file[GENERATION].is_string() {
+        if let Some(raw) = read_optional(path.with_file_name(WINDOWS))? {
+            let overlay: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            if overlay["generation"] == file[GENERATION] {
+                if !overlay["windows"].as_object().is_some_and(|m| m.values().all(Value::is_object)) {
+                    return Err("Invalid window storage".into());
+                }
+                return Ok(overlay);
+            }
+        }
+    }
+    Ok(json!({"generation":file[GENERATION], "windows":{}}))
+}
+
+fn persist_window(path: &std::path::Path, file: &mut Value, id: &str) -> Result<(), String> {
+    if !file[GENERATION].is_string() { return checkpoint(path, file); }
+    let mut overlay = windows(path, file)?;
+    overlay["windows"][id] = file["notes"][id]["window"].clone();
+    atomic_write(path.with_file_name(WINDOWS), overlay.to_string())
+}
+
+fn merge_windows(path: &std::path::Path, file: &mut Value) -> Result<(), String> {
+    let overlay = windows(path, file)?;
+    for (id, window) in overlay["windows"].as_object().unwrap() {
+        if let Some(note) = file["notes"].get_mut(id) { note["window"] = window.clone(); }
+    }
+    Ok(())
+}
+
+/// Caller holds NotesFileLock. The resulting v2 file can be restored on its own.
+pub fn snapshot_bytes(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join("notes.json");
+    let Some(raw) = read_optional(path.clone())? else { return Ok(None) };
+    let mut file: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if file.get(GENERATION).is_none() { return Ok(Some(raw.into_bytes())); }
+    merge_windows(&path, &mut file)?;
+    file.as_object_mut().unwrap().remove(GENERATION);
+    Ok(Some(file.to_string().into_bytes()))
+}
+
 pub fn store(app: &AppHandle, file: &Value) -> Result<(), String> {
     let path = data_file(app, "notes.json")?;
-    if let Err(error) = atomic_write(path.clone(), file.to_string()) {
-        if let Ok(mut cache) = CACHE.lock() {
-            *cache = None;
-        }
-        return Err(error);
-    }
+    let mut file = file.clone();
+    checkpoint(&path, &mut file)?;
     remember(&path, file);
     Ok(())
 }
 
 pub fn load(app: &AppHandle) -> Result<Value, String> {
-    let started = std::time::Instant::now();
     let path = data_file(app, "notes.json")?;
-    if let (Some(current), Ok(cache)) = (stamp(&path), CACHE.lock()) {
-        if let Some(cached) = cache.as_ref().filter(|c| c.path == path && c.stamp == current) {
+    let file = take_file(&path)?;
+    remember(&path, file.clone());
+    Ok(file)
+}
+
+// Move the parsed library into the transaction. A failed write drops the dirty
+// value, so the next reader reloads the last durable checkpoint and overlay.
+fn take_file(path: &std::path::Path) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    if let (Some(current), Ok(mut cache)) = (stamp(path), CACHE.lock()) {
+        if let Some(cached) = cache.take().filter(|c| c.path == path && c.stamp == current) {
             crate::perf::count("disk.cache_hit", Some(started));
-            return Ok(cached.file.clone());
+            return Ok(cached.file);
         }
     }
-    let raw = read_optional(path.clone())?;
+    let raw = read_optional(path.to_owned())?;
     let mut file: Value = match &raw {
         Some(raw) => {
             serde_json::from_str(raw).map_err(|e| format!("Cannot parse notes file: {e}"))?
@@ -161,9 +217,9 @@ pub fn load(app: &AppHandle) -> Result<Value, String> {
                 return Err(error);
             }
         }
-        atomic_write(path.clone(), file.to_string())?;
+        atomic_write(path.to_owned(), file.to_string())?;
     }
-    remember(&path, &file);
+    merge_windows(path, &mut file)?;
     Ok(file)
 }
 
@@ -528,8 +584,10 @@ pub fn empty_expired_trash(app: &AppHandle) -> Result<(), String> {
 
 pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
     let state = app.state::<NotesFileLock>();
+    let wait = std::time::Instant::now();
     let _guard = state.0.lock().map_err(|_| "Cannot lock notes")?;
-    let mut file = load(app)?;
+    crate::perf::count("notes.lock_wait", Some(wait));
+    let held = std::time::Instant::now();
     if request["source"] == "ui"
         && matches!(
             request["op"].as_str(),
@@ -556,6 +614,8 @@ pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
     {
         return Err("EDITOR_BUSY: 用户有未保存草稿，请稍后重新读取版本再试".into());
     }
+    let path = data_file(app, "notes.json")?;
+    let mut file = take_file(&path)?;
     let before = file["notes"].get(request["id"].as_str().unwrap_or("")).cloned();
     // Re-focusing the note that is already the most recent one changes nothing a
     // reader relies on within a few seconds: skip the disk write and the broadcast.
@@ -568,7 +628,8 @@ pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
                     .as_u64()
                     .is_some_and(|at| now().saturating_sub(at) < 10_000)
             {
-                return Ok(b.clone());
+                remember(&path, file);
+                return Ok(before.unwrap());
             }
         }
     }
@@ -577,9 +638,16 @@ pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
         request["version"] = crate::journal::find_version(app, request["id"].as_str().unwrap_or(""), at)?;
     }
     let note = mutate(&mut file, &request)?;
-    store(app, &file)?;
+    let window_only = request["op"] == "window";
+    if window_only {
+        persist_window(&path, &mut file, request["id"].as_str().unwrap())?;
+    } else {
+        checkpoint(&path, &mut file)?;
+    }
     // Version history and activity counts are best effort: the note itself is saved.
+    let journal = std::time::Instant::now();
     crate::journal::after_change(app, &request, before.as_ref(), &note);
+    crate::perf::count("notes.journal", Some(journal));
     // Edge queues only need to re-layout when docking-relevant state changed,
     // not on every body save.
     let layout = before.as_ref().is_none_or(|b| {
@@ -588,16 +656,22 @@ pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
                 .iter()
                 .any(|k| b["window"][k] != note["window"][k])
     });
-    let _ = app.emit(
-        "notes-changed",
-        // `by` names the window whose save this is, so it can tell its own echo
-        // from someone else's change to a note it still has unsaved input in.
-        json!({"id":request["id"],"note":note,"op":request["op"],"layout":layout,
-               "source":request["source"],"by":request["owner"]}),
-    );
+    let event = std::time::Instant::now();
+    let mut change = json!({"id":request["id"],"op":request["op"],"layout":layout,
+                            "source":request["source"],"by":request["owner"]});
+    if window_only {
+        change["window"] = note["window"].clone();
+        change["revision"] = note["revision"].clone();
+    } else {
+        change["note"] = note.clone();
+    }
+    let _ = app.emit("notes-changed", change);
+    crate::perf::count("notes.event", Some(event));
     if !matches!(request["op"].as_str(), Some("focus" | "window")) {
         crate::refresh_tray_with(app, &file);
     }
+    remember(&path, file);
+    crate::perf::count("notes.lock_held", Some(held));
     Ok(note)
 }
 
@@ -620,6 +694,28 @@ pub fn note_operation(
 #[cfg(test)]
 mod trash_tests {
     use super::*;
+
+    #[test]
+    fn geometry_survives_restart_and_snapshot_restore() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("notes.json");
+        let mut file = file_with(json!({"a":{"content":"body","revision":3,"window":{"x":1}},"b":{"content":"other"}}));
+        checkpoint(&path, &mut file).unwrap();
+        let base = std::fs::read(&path).unwrap();
+        file["notes"]["a"]["window"] = json!({"x":2});
+        persist_window(&path, &mut file, "a").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), base);
+        let bytes = snapshot_bytes(&dir).unwrap().unwrap();
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["notes"], file["notes"]);
+        assert!(saved.get(GENERATION).is_none());
+        file["notes"]["a"]["window"] = json!({"x":3});
+        persist_window(&path, &mut file, "a").unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(snapshot_bytes(&dir).unwrap().unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn file_with(notes: Value) -> Value {
         json!({"version":2,"notes":notes,"history":[{"at":1,"op":"trash","note":{"id":"old"}}],"tombstones":[]})

@@ -3,15 +3,54 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { createRequire } from 'node:module';
 
 const exports = {};
 runInNewContext(
   ts.transpileModule(readFileSync('src/lib/quickCapture.ts', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText,
-  { exports },
+  { exports, require: createRequire(import.meta.url) },
 );
 const { parseQuickCapture } = exports;
+
+test('keeps fenced code, indentation, blank lines and Markdown hard breaks byte for byte', () => {
+  const raw = '\n```python\r\n    if ready:  #TODO\r\n        run(" @30m")\r\n```\r\nline  \r\nnext\t  \n';
+  const result = parseQuickCapture(raw);
+  assert.equal(result.content, raw);
+  assert.equal(result.tags.length, 0);
+  assert.equal(result.reminderAt, null);
+});
+
+test('protects nested fences, inline and indented code while accepting adjacent metadata', () => {
+  const code = '> ~~~\n> [] #inside @2h\n> ~~~\n\n    #script @1h\n\nUse ``a ` #literal @30m b``';
+  const result = parseQuickCapture(`${code} #real`);
+  assert.equal(result.content, code);
+  assert.deepEqual([...result.tags], ['real']);
+  assert.equal(result.reminderAt, null);
+});
+
+test('keeps overflow and overlong tags whole', () => {
+  const long = '#' + 'a'.repeat(21);
+  const result = parseQuickCapture(`text #a #b #c #d #e #f #g #h #ninth ${long}  `);
+  assert.equal(result.tags.length, 8);
+  assert.equal(result.content, `text #ninth ${long}  `);
+  assert.equal(result.tagOverflow, true);
+});
+
+test('declined metadata stays literal through submission, including repeated tags', () => {
+  const raw = 'draft  #Keep #real @30m #keep  ';
+  const result = parseQuickCapture(raw, Date.now(), ['keep'], true);
+  assert.equal(result.content, 'draft  #Keep @30m #keep  ');
+  assert.deepEqual([...result.tags], ['real']);
+  assert.equal(result.reminderAt, null);
+});
+
+test('tonight after 20:00 names the actual next day across a year boundary', () => {
+  const result = parseQuickCapture('call @今晚', new Date(2026, 11, 31, 21).getTime());
+  assert.equal(result.reminderAt, new Date(2027, 0, 1, 20).getTime());
+  assert.equal(result.reminderLabel, '明天 20:00');
+});
 
 test('extracts inline #tags and @relative reminders while keeping text clean', () => {
   const now = new Date(2026, 4, 10, 14, 0, 0).getTime();

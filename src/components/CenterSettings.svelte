@@ -55,6 +55,57 @@
   let exportStatus = $state('');
   let exportedPath = $state('');
   let restoring = $state('');
+  let bundleBusy = $state(false);
+  let bundleStatus = $state('');
+  type External = { destination: string | null; lastSuccess: number | null; lastAttempt: number | null; lastError: string | null };
+  let external = $state<External>();
+  let externalError = $state('');
+  let externalBusy = $state(false);
+  async function externalAction(action: 'choose' | 'disable' | 'run') {
+    externalBusy = true; externalError = '';
+    try {
+      if (action !== 'run') {
+        const dir = action === 'choose' ? await openDialog({ directory: true, title: '选择自动完整备份的保存位置' }) : null;
+        if (action === 'choose' && typeof dir !== 'string') return;
+        external = await invoke<External>('set_external_backup', { dir });
+      }
+      if (action !== 'disable') external = await invoke<External>('run_external_backup');
+    } catch (error) { externalError = String(error); }
+    finally { externalBusy = false; }
+  }
+  $effect(() => {
+    if (category !== 'data' || externalBusy) return;
+    let active = true;
+    const refresh = () => invoke<External>('external_backup_status').then(s => { if (active) external = s; })
+      .catch(error => { if (active) externalError = String(error); });
+    void refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => { active = false; clearInterval(timer); };
+  });
+  onMount(() => { void invoke<string | null>('bundle_restore_error').then(error => {
+    if (error && !bundleStatus) bundleStatus = `上次恢复失败，已还原此前的数据：${error}`;
+  }).catch(() => {}); });
+  async function portableBackup(restore: boolean) {
+    if (bundleBusy) return;
+    bundleBusy = true;
+    try {
+      const dir = await openDialog({ directory: true, title: restore ? '选择包含 manifest.json 的备份文件夹' : '选择完整备份的保存位置' });
+      if (typeof dir !== 'string') return;
+      if (restore) {
+        bundleStatus = '正在校验备份文件…';
+        const preview = await invoke<{ notes: number; assets: number; records: string[]; missing: string[]; fingerprint: string }>('inspect_bundle', { dir });
+        const missing = preview.missing.length ? `\n缺少 ${preview.missing.length} 个引用的附件：${preview.missing.slice(0, 5).join('、')}` : '';
+        if (!window.confirm(`恢复这份备份？包含 ${preview.notes} 张便签、${preview.assets} 个附件。\n数据文件：${preview.records.join('、') || '无'}${missing}\n\n当前便签、模板、设置和历史将替换为备份时的状态。恢复前的完整备份会保存在数据目录的 backups 文件夹。确认后 InkPin 将重新启动。`)) { bundleStatus = ''; return; }
+        bundleStatus = '正在保存当前数据并准备恢复…';
+        await invoke('restore_bundle', { dir, fingerprint: preview.fingerprint });
+      } else {
+        bundleStatus = '正在保存便签并复制附件…';
+        const path = await invoke<string>('export_bundle', { dir });
+        bundleStatus = `完整备份已保存到 ${path}`;
+      }
+    } catch (error) { bundleStatus = `${restore ? '恢复' : '导出'}失败：${error}`; }
+    finally { bundleBusy = false; }
+  }
   let showAllBackups = $state(false);
   async function loadBackups() {
     try { backups = await invoke<Backup[]>('list_backups'); }
@@ -64,7 +115,7 @@
   async function backupNow() {
     try {
       const name = await invoke<string | null>('backup_now');
-      backupStatus = name ? '已备份当前全部便签' : '内容和最近一次备份相同，不需要再备份';
+      backupStatus = name ? '已保存当前便签库快照' : '便签库与最近一次快照相同';
       await loadBackups();
     } catch (error) { backupStatus = `备份失败：${error}`; }
   }
@@ -317,13 +368,24 @@
         <div class="row"><div><b>导出便签</b><small>每张便签一个 Markdown 文件，归档另存</small>
             {#if exportStatus}<small>{exportStatus}{#if exportedPath} <button class="link" onclick={() => void revealItemInDir(exportedPath).catch(() => undefined)}>在文件夹中显示</button>{/if}</small>{/if}</div>
           <div class="actions">{#if onExportCurrent}<button class="text" onclick={onExportCurrent}><Download size={13} />当前便签</button>{/if}<button class="text" onclick={exportAll}><FolderDown size={13} />导出全部</button></div></div>
+        <div class="row"><div><b>完整备份</b><small>便签、图片附件、自定义模板、设置与历史，可复制到另一台电脑</small>
+          {#if bundleStatus}<small role="status" class="path">{bundleStatus}</small>{/if}</div>
+          <div class="actions"><button class="text" disabled={bundleBusy} onclick={() => portableBackup(false)}><HardDriveDownload size={13} />导出备份</button><button class="text" disabled={bundleBusy} onclick={() => portableBackup(true)}><ArchiveRestore size={13} />从文件夹恢复</button></div></div>
+        <div class="row"><div style="min-width:0;overflow-wrap:anywhere"><b>自动完整备份</b><small>运行期间每天备份一次，保留最近 7 份。可选择移动硬盘上的文件夹。</small>
+          {#if external?.destination}<small>位置：{external.destination}</small>
+            <small>上次成功：{external.lastSuccess ? new Date(external.lastSuccess).toLocaleString() : '尚无成功记录'}</small>{/if}
+          {#if external?.lastError}<small role="status">{external.lastAttempt ? new Date(external.lastAttempt).toLocaleString() : ''} · {external.lastError}</small>{/if}
+          {#if externalError}<small role="status">{externalError}</small>{/if}
+          {#if externalBusy}<small role="status">正在处理备份…</small>{/if}
+          </div><div class="actions"><button class="text" disabled={externalBusy} onclick={() => externalAction('choose')}>{external?.destination ? '更换目录' : '选择目录'}</button>
+          {#if external?.destination}<button class="text" disabled={externalBusy} onclick={() => externalAction('run')}>立即备份</button><button class="text" disabled={externalBusy} onclick={() => externalAction('disable')}>停用</button>{/if}</div></div>
         <div class="row"><div><b>回收站保留天数</b><small>到期后自动删除，删除前的内容仍在当天的备份里</small></div>
           <div class="segmented" style:--seg-count={trashDayOptions.length} style:--seg-idx={trashIndex} role="radiogroup" aria-label="回收站保留天数">
             <i class="seg-pill" aria-hidden="true"></i>
             {#each trashDayOptions as days}<button role="radio" aria-checked={settings.trashDays === days} class:on={settings.trashDays === days} onclick={() => patch('trashDays', days)}>{days ? `${days} 天` : '永不'}</button>{/each}
           </div></div>
         <div class="block">
-          <div class="head"><div><b>自动备份</b><small>有改动时每天备份一次，保留最近 14 份。恢复前会先备份当前便签</small></div>
+          <div class="head"><div><b>便签库快照</b><small>便签有改动时每天备份一次，保留最近 14 份。恢复前会保存当前快照。图片附件、模板和设置不在快照内</small></div>
             <div class="actions">{#if backups.length > 5}<button class="text" onclick={() => showAllBackups = !showAllBackups}>{showAllBackups ? '收起' : `全部 ${backups.length} 份`}</button>{/if}<button class="text" onclick={backupNow}><HardDriveDownload size={13} />立即备份</button></div></div>
           <div class="backups">
             {#each showAllBackups ? backups : backups.slice(0, 5) as backup (backup.name)}

@@ -28,7 +28,17 @@
   const mac = isMacPlatform();
   let glassLevel = $state(0);
   const glass = $derived(mac && glassLevel > 0);
-  const parsed = $derived(parseQuickCapture(raw));
+  let literalTags = $state<string[]>([]);
+  let literalReminder = $state(false);
+  const parsed = $derived(parseQuickCapture(raw, Date.now(), literalTags, literalReminder));
+
+  function clearDraft() {
+    raw = '';
+    literalTags = [];
+    literalReminder = false;
+    feedback = '';
+    input?.focus();
+  }
   const currentSwatch = $derived(noteColors.find(c => c.theme === theme)?.swatch ?? customColor);
 
   $effect(() => {
@@ -74,8 +84,8 @@
 
   async function submit(pinToDesktop = toDesktop) {
     if (saving) return;
-    const result = parseQuickCapture(raw);
-    if (!result.content) return;
+    const result = parseQuickCapture(raw, Date.now(), literalTags, literalReminder);
+    if (!result.content.trim()) return;
     saving = true;
     feedback = '';
     try {
@@ -112,6 +122,8 @@
         }
       }
       raw = '';
+      literalTags = [];
+      literalReminder = false;
       if (pinToDesktop) {
         try {
           await emit('open-note-requested', { id: created.id });
@@ -131,17 +143,17 @@
     }
   }
 
+  function hideOnEscape(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || saving) return;
+    e.preventDefault();
+    clearTimeout(hideTimer);
+    savedFlash = false;
+    void getCurrentWindow().hide();
+  }
+
   function keydown(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      if (saving) return;
-      raw = '';
-      feedback = '';
-      clearTimeout(hideTimer);
-      savedFlash = false;
-      void getCurrentWindow().hide();
-    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       void submit(true);
     } else if (e.key === 'Enter' && !e.shiftKey) {
@@ -150,6 +162,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={hideOnEscape} />
 
 <main class="hud" class:glass class:flashed={savedFlash}>
   <div class="input-row">
@@ -169,11 +183,12 @@
   {#if parsed.tags.length || parsed.reminderLabel}
     <div class="chips" aria-label="已识别标记" transition:reveal>
       {#if parsed.reminderLabel}
-        <span class="chip reminder" transition:reveal><Bell size={11} />{parsed.reminderLabel}</span>
+        <button class="chip reminder" disabled={saving} title="取消提醒识别，保留原文" onclick={() => { literalReminder = true; input?.focus(); }}><Bell size={11} />{parsed.reminderLabel}</button>
       {/if}
       {#each parsed.tags as tag (tag)}
-        <span class="chip" transition:reveal><Hash size={11} />{tag}</span>
+        <button class="chip" disabled={saving} title={`将 #${tag} 保留为正文`} onclick={() => { literalTags = [...literalTags, tag.toLowerCase()]; input?.focus(); }}><Hash size={11} />{tag}</button>
       {/each}
+      {#if parsed.tagOverflow}<span class="chip">超过 8 个标签，其余保留在正文</span>{/if}
     </div>
   {/if}
   <div class="feedback" role="alert">
@@ -187,7 +202,8 @@
       <Monitor size={12} />{toDesktop ? '直接贴到桌面' : '存入便签中心'}
     </button>
     <span class="hint">{mac ? '⌘' : 'Ctrl+'}Enter 贴桌面 · Shift+Enter 换行</span>
-    <button type="button" class="send-btn" disabled={!parsed.content || saving} onclick={() => void submit(toDesktop)}>
+    {#if raw}<button type="button" disabled={saving} onclick={clearDraft}>清空</button>{/if}
+    <button type="button" class="send-btn" disabled={!parsed.content.trim() || saving} onclick={() => void submit(toDesktop)}>
       {#if savedFlash}已保存{:else}<CornerDownLeft size={12} />保存{/if}
     </button>
   </footer>

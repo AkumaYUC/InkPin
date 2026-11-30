@@ -1,4 +1,6 @@
 mod backup;
+mod external_backup;
+mod portable;
 mod integration;
 mod journal;
 mod notes;
@@ -26,6 +28,12 @@ struct NotesFileLock(Mutex<()>);
 struct TemplatesFileLock(Mutex<()>);
 struct MainNoteId(Mutex<Option<String>>);
 struct GhostWindows(Mutex<HashSet<String>>);
+struct RecentTrayNotes(Mutex<Vec<(String, String)>>);
+
+enum StorageRequest {
+    Command(Box<tauri::ipc::Invoke<tauri::Wry>>),
+    WindowClosed(AppHandle, String),
+}
 
 #[derive(Default)]
 struct QuitState {
@@ -303,23 +311,23 @@ fn build_tray_menu(
 }
 
 pub fn refresh_tray_with(app: &AppHandle, file: &Value) {
-    let Some(tray) = app.tray_by_id("main-tray") else {
-        return;
-    };
-    let updates = app.state::<updater::UpdateMenu>().0.clone();
     let recent = recent_notes_for_tray(file);
-    if let Ok(menu) = build_tray_menu(app, &updates, &recent) {
-        let _ = tray.set_menu(Some(menu));
+    let state = app.state::<RecentTrayNotes>();
+    if let Ok(mut cached) = state.0.lock() {
+        if *cached == recent {
+            return;
+        }
+        *cached = recent;
     }
+    // Never wait for native menu creation while holding the library lock.
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || refresh_tray_now(&handle));
 }
 
 pub fn refresh_tray_now(app: &AppHandle) {
-    let recent = {
-        let state = app.state::<NotesFileLock>();
-        let _guard = state.0.lock().ok();
-        notes::load(app)
-            .map(|file| recent_notes_for_tray(&file))
-            .unwrap_or_default()
+    let state = app.state::<RecentTrayNotes>();
+    let Ok(recent) = state.0.lock().map(|recent| recent.clone()) else {
+        return;
     };
     let Some(tray) = app.tray_by_id("main-tray") else {
         return;
@@ -342,6 +350,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             .unwrap_or_default()
     };
     let menu = build_tray_menu(app.handle(), &updates, &recent)?;
+    app.manage(RecentTrayNotes(Mutex::new(recent)));
 
     #[cfg(target_os = "macos")]
     let icon = tauri::include_image!("icons/tray-template.png").to_owned();
@@ -1027,6 +1036,32 @@ pub fn run() {
         .app_name("PinNote")
         .args(["--hidden"]);
 
+    // Queue at IPC receipt so overlapping writes, draft flags and reads from the
+    // same window reach storage in order. Tauri replies after the handler returns.
+    let (storage, requests) = std::sync::mpsc::channel();
+    let storage_on_close = storage.clone();
+    std::thread::Builder::new()
+        .name("inkpin-storage".into())
+        .spawn(move || {
+            let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                load_note, save_notes, load_notes, notes::note_operation, notes::note_draft,
+                backup::backup_now, backup::list_backups
+            ];
+            for request in requests {
+                match request {
+                    StorageRequest::Command(invoke) => {
+                        handle(*invoke);
+                    }
+                    StorageRequest::WindowClosed(app, label) => {
+                        if let Ok(mut drafts) = app.state::<notes::Drafts>().0.lock() {
+                            drafts.retain(|_, owner| *owner != label);
+                        }
+                    }
+                }
+            }
+        })
+        .expect("cannot start the note storage thread");
+
     tauri::Builder::default()
         // Must be registered first: a second launch hands over to the running app
         // instead of opening another writer for the same notes.json and MCP port.
@@ -1067,11 +1102,11 @@ pub fn run() {
                 .unwrap()
         })
         .on_page_load(|webview, _| backup::protect_new(webview))
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if matches!(event, WindowEvent::Destroyed) {
-                if let Ok(mut drafts) = window.state::<notes::Drafts>().0.lock() {
-                    drafts.retain(|_, label| label != window.label());
-                }
+                let _ = storage_on_close.send(StorageRequest::WindowClosed(
+                    window.app_handle().clone(), window.label().into(),
+                ));
                 let removed_ghost = window
                     .state::<GhostWindows>()
                     .0
@@ -1096,6 +1131,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            portable::finish_restore(&data_dir(app.handle())?).map_err(|e| e.to_string())?;
             app.manage(updater::UpdateState::load(data_file(
                 app.handle(),
                 "update-history.json",
@@ -1121,19 +1157,28 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(move |invoke| {
+            if matches!(invoke.message.command(), "load_note" | "save_notes" | "load_notes"
+                | "note_operation" | "note_draft" | "backup_now" | "list_backups") {
+                if let Err(std::sync::mpsc::SendError(StorageRequest::Command(failed))) =
+                    storage.send(StorageRequest::Command(Box::new(invoke))) {
+                    failed.resolver.reject("便签存储线程已停止，请重新启动 InkPin");
+                }
+                return true;
+            }
+            let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_data_path,
             app_data_file_path,
-            load_note,
-            save_notes,
-            load_notes,
-            notes::note_operation,
-            notes::note_draft,
             journal::note_versions,
             journal::load_activity,
-            backup::backup_now,
-            backup::list_backups,
             backup::restore_backup,
+            portable::export_bundle,
+            external_backup::external_backup_status,
+            external_backup::set_external_backup,
+            external_backup::run_external_backup,
+            portable::inspect_bundle,
+            portable::bundle_restore_error,
+            portable::restore_bundle,
             backup::export_notes,
             backup::save_note_image,
             backup::import_image_file,
@@ -1167,7 +1212,9 @@ pub fn run() {
             perf::perf_enabled,
             perf::perf_log,
             perf::perf_mark
-        ])
+            ];
+            handle(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

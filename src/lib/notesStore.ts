@@ -119,6 +119,18 @@ export function discardPendingSave(id: string) {
   const e = editState(id); e.saved = e.gen; e.flagged = true; releaseIfClean(id);
 }
 export type NoteChange = { id: string; note: PinNote | null; op: string; layout?: boolean; source?: string; by?: string };
+export type WireNoteChange = NoteChange | (Omit<NoteChange, 'note'> & { window: NoteWindowState; revision: number });
+
+/** New window events carry geometry only. Older full-note events are still accepted. */
+export async function receiveNoteChange(change: WireNoteChange): Promise<NoteChange | undefined> {
+  if ('note' in change) { await applyNoteChange(change); return change; }
+  const file = await notesSnapshot();
+  const known = file.notes[change.id];
+  if (!known || known.revision !== change.revision) return;
+  const note = { ...known, window: change.window };
+  file.notes[change.id] = note;
+  return { ...change, note };
+}
 const metadataOps = new Set(['focus', 'window', 'appearance']);
 /**
  * How an open editor should treat a change to its note.
@@ -202,7 +214,7 @@ let following = false;
 export function notesSnapshot(): Promise<NotesFile> {
   if (!following) {
     following = true;
-    void import("@tauri-apps/api/event").then(({ listen }) => listen<NoteChange>("notes-changed", ({ payload }) => applyNoteChange(payload))).catch(() => { following = false; });
+    void import("@tauri-apps/api/event").then(({ listen }) => listen<WireNoteChange>("notes-changed", ({ payload }) => { void receiveNoteChange(payload); })).catch(() => { following = false; });
   }
   snapshot ??= loadNotes().catch((error) => { snapshot = undefined; throw error; });
   return snapshot;

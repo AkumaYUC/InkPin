@@ -32,6 +32,9 @@ importers:
       lucide-svelte:
         specifier: ^0.468.0
         version: 0.468.0(svelte@5.55.8)
+      mdast-util-from-markdown:
+        specifier: ^2.0.3
+        version: 2.0.3
     devDependencies:
       '@sveltejs/adapter-static':
         specifier: ^3.0.6
@@ -45,6 +48,9 @@ importers:
       '@tauri-apps/cli':
         specifier: ^2
         version: 2.11.2
+      '@types/mdast':
+        specifier: ^4.0.4
+        version: 4.0.4
       '@types/node':
         specifier: ^24.10.1
         version: 24.12.4

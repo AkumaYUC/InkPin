@@ -182,6 +182,10 @@ test('the window snapshot loads once and then follows single-note changes', asyn
   assert.equal((await store.notesSnapshot()).notes.a.content, 'two');
   await store.applyNoteChange({ id: 'a', note: { ...first.notes.a, revision: 1, content: 'stale echo' } });
   assert.equal((await store.notesSnapshot()).notes.a.content, 'two', 'an older revision never replaces a newer one');
+  const moved = { id: 'a', op: 'window', revision: 2, window: { width: 360, height: 240, x: 80 } };
+  assert.equal((await store.receiveNoteChange(moved)).note.content, 'two');
+  assert.equal(await store.receiveNoteChange({ ...moved, revision: 1, window: {} }), undefined);
+  assert.equal((await store.notesSnapshot()).notes.a.window.x, 80);
   await store.applyNoteChange({ id: 'a', note: null });
   assert.equal((await store.notesSnapshot()).notes.a, undefined);
   assert.equal(loads, 1);

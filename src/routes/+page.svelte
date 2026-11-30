@@ -43,8 +43,8 @@
     loadNotes,
     loadNoteById,
     notesSnapshot,
-    applyNoteChange,
-    type NoteChange,
+    receiveNoteChange,
+    type WireNoteChange,
     markNoteActive,
     markNoteClosed,
     saveNoteNow,
@@ -218,8 +218,9 @@
       event.preventDefault();
       await closeCurrentNote();
     });
-    const changes = listen<NoteChange>('notes-changed', async ({payload}) => {
-      await applyNoteChange(payload);
+    const changes = listen<WireNoteChange>('notes-changed', async (event) => {
+      const payload = await receiveNoteChange(event.payload);
+      if (!payload) return;
       if (payload.id === note.id && ready && payload.op !== 'focus') {
         if(payload.op==='appearance'&&payload.note){const {theme,customColor,opacity,alwaysOnTop}=payload.note;note={...note,theme,customColor,opacity,alwaysOnTop};return;}
         if (!payload.note || payload.note.lifecycle !== 'active' || payload.note.placement !== 'desktop') {

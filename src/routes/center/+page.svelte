@@ -12,7 +12,7 @@
   import MilkdownEditor from '../../components/MilkdownEditor.svelte';
   import SourceEditor from '../../components/SourceEditor.svelte';
   import TemplateDialog from '../../components/TemplateDialog.svelte';
-  import { createNote, loadNotes, notesSnapshot, applyNoteChange, saveNoteNow, scheduleNoteSave, flushNoteSave, noteOperation, hasLocalEdits, discardPendingSave, markEdited, markSettled, classifyChange, noteConflict, onNoteConflict, keepLocalVersion, takeRemoteVersion, NoteConflictError, type PinNote, type NoteChange } from '$lib/notesStore';
+  import { createNote, loadNotes, notesSnapshot, receiveNoteChange, saveNoteNow, scheduleNoteSave, flushNoteSave, noteOperation, hasLocalEdits, discardPendingSave, markEdited, markSettled, classifyChange, noteConflict, onNoteConflict, keepLocalVersion, takeRemoteVersion, NoteConflictError, type PinNote, type WireNoteChange } from '$lib/notesStore';
   import DraftBanner from '../../components/DraftBanner.svelte';
   import { openNoteWindow, findNoteWindow } from '$lib/noteWindows';
   import { openQuickCapture } from '$lib/quickWindow';
@@ -125,6 +125,13 @@
     const firstRegular = visible.findIndex(n => !n.starredAt);
     return firstRegular > 0 ? firstRegular : -1;
   });
+  const pageSize = 40;
+  let listPage = $state(0);
+  $effect(() => { void query; void filter; void quick; listPage = 0; });
+  const pageCount = $derived(Math.max(1, Math.ceil(visible.length / pageSize)));
+  const pageIndex = $derived(Math.min(listPage, pageCount - 1));
+  const pageStart = $derived(pageIndex * pageSize);
+  const pageNotes = $derived(visible.slice(pageStart, pageStart + pageSize));
 
   // One writer per note: the center edits center notes and desktop notes that are only a
   // capsule/edge tab. An expanded desktop window owns its note until editing is handed back.
@@ -941,8 +948,10 @@
       if (perf.check) void import('$lib/perfScenario').then(m => m.runWindowCheck(form));
       if (perf.tour) void import('$lib/perfScenario').then(m => m.runTour({ openSettings, closeSettings: () => (settingsOpen = false), form, select: id => run(() => select(id)), reminder: open => (reminderOpen = open) }));
     })().catch(e => { status = String(e); void getCurrentWindow().show(); });
-    const changes = listen<NoteChange>('notes-changed', async ({ payload }) => {
-      await applyNoteChange(payload); await refresh();
+    const changes = listen<WireNoteChange>('notes-changed', async (event) => {
+      const payload = await receiveNoteChange(event.payload);
+      if (!payload) return;
+      await refresh();
       if (payload.layout) void form.relayoutHandle();
       if (payload.op === 'trash' || payload.op === 'archive') { const h = (await loadNotes()).history?.filter(h => h.note.id === payload.id).at(-1); if (h) undo = { id: payload.id, at: h.at }; }
       const n = payload.note;
@@ -1136,10 +1145,10 @@
             </div>
           </div>
         {/each}
-        {#each visible as note, i (note.id)}
+        {#each pageNotes as note, i (note.id)}
           {@const info = summary(note)}{@const tasks = info.tasks}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div animate:shift class="note-row-wrap" data-sort-id={note.id} class:after-starred={i === starredSplitIndex} class:fresh={freshId === note.id} class:leaving={leavingId === note.id}
+          <div animate:shift class="note-row-wrap" data-sort-id={note.id} class:after-starred={pageStart + i === starredSplitIndex} class:fresh={freshId === note.id} class:leaving={leavingId === note.id}
             oncontextmenu={e => openContextMenu(e, 'row', note.id)}>
             <button class="note-row" class:chosen={selected === note.id} class:on-desktop={note.placement === 'desktop' && note.lifecycle === 'active'}
               aria-current={selected === note.id ? 'true' : undefined}
@@ -1169,6 +1178,13 @@
           </div>
           {:else}<p class="empty">{query ? '没有找到便签' : filter === 'archived' ? '暂无归档' : filter === 'trash' ? '回收站为空' : filter === 'desktop' ? '桌面上没有便签' : '暂无便签'}</p>{/each}
       </div>
+      {#if pageCount > 1}
+        <div class="list-pages" aria-label="便签列表分页">
+          <button disabled={pageIndex === 0} onclick={() => listPage = pageIndex - 1}>上一页</button>
+          <span>{pageIndex + 1} / {pageCount}</span>
+          <button disabled={pageIndex + 1 >= pageCount} onclick={() => listPage = pageIndex + 1}>下一页</button>
+        </div>
+      {/if}
       <footer>
         <div class="footer-folders">
           <button aria-pressed={filter === 'archived'} onclick={() => (filter = 'archived')}><Archive size={13} />归档</button>
@@ -1470,6 +1486,7 @@
 
   .list { flex: 1; overflow: auto; padding: 0 10px; }
   .note-row-wrap { position: relative; margin: 0 0 2px; }
+  .list-pages { display: flex; justify-content: space-between; align-items: center; padding: 4px 12px; color: var(--muted); font-size: 12px; }
   .note-row-wrap.after-starred { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--hairline); }
   .note-row-wrap.after-starred .row-quick { top: 14px; }
   .note-row-wrap.fresh { animation: row-in var(--motion-celebrate) var(--ease-spring); }
