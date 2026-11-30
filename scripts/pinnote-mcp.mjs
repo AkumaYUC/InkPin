@@ -19,12 +19,13 @@ const INSTRUCTIONS=[
   'READ_ONLY or INTEGRATION_DISABLED means the user must change Settings → Integration in InkPin; tell them instead of retrying.',
 ].join('\n');
 const str={type:'string'}, num={type:'integer'};
+let client='';
 const tools=[
   ['search_notes','Search note titles and content',{query:str},[]],
   ['read_note','Read a note including its revision',{id:str},['id']],
   ['create_note','Create a note in center or on desktop; supports optional tags and theme',{title:str,content:str,tags:{type:'array',items:str},theme:str,placement:{type:'string',enum:['center','desktop']}},['content']],
   ['append_note','Append text with optimistic version check',{id:str,content:str,expectedRevision:num},['id','content','expectedRevision']],
-  ['update_note','Update title or content, preserving a recoverable version',{id:str,title:str,content:str,expectedRevision:num},['id','expectedRevision']],
+  ['update_note','Propose a title or content replacement for user review in Settings → Integration. A pending result means the note has not changed.',{id:str,title:str,content:str,expectedRevision:num},['id','expectedRevision']],
   ...['archive','trash','restore'].map(op=>[`${op}_note`,`${op} a note with version check`,{id:str,expectedRevision:num},['id','expectedRevision']]),
   ['set_reminder','Set one future reminder, Unix milliseconds',{id:str,at:num,expectedRevision:num},['id','at','expectedRevision']],
   ['cancel_reminder','Cancel reminder',{id:str,expectedRevision:num},['id','expectedRevision']],
@@ -39,7 +40,7 @@ async function native(name,args){
     socket.setEncoding('utf8');
     socket.setTimeout(8000,()=>socket.destroy(new Error('InkPin connection timed out')));
     socket.on('error',()=>reject(new Error('PINNOTE_UNAVAILABLE: InkPin 未运行或连接失败，请启动应用并重试')));
-    socket.on('connect',()=>socket.write(JSON.stringify({token:descriptor.token,name,arguments:args})+'\n'));
+    socket.on('connect',()=>socket.write(JSON.stringify({token:descriptor.token,client,name,arguments:args})+'\n'));
     socket.on('data',data=>{buffer+=data;if(buffer.length>8_000_000){socket.destroy();reject(new Error('Response too large'));return;}if(buffer.includes('\n')){socket.end();try{const reply=JSON.parse(buffer);reply.error?reject(new Error(reply.error)):resolve(reply.result);}catch(e){reject(e);}}});
     socket.on('end',()=>{if(!buffer.includes('\n'))reject(new Error('Incomplete InkPin response'));});
   });
@@ -49,6 +50,7 @@ async function handle(message){
   const reply={jsonrpc:'2.0',id:message.id};
   switch(message.method){
     case 'initialize':{
+      client=typeof message.params?.clientInfo?.name==='string'?message.params.clientInfo.name.slice(0,80):'';
       // Answer with the client's version when we speak it; the tool surface is the same in all three.
       const asked=message.params?.protocolVersion;
       reply.result={protocolVersion:PROTOCOLS.includes(asked)?asked:PROTOCOLS.at(-1),capabilities:{tools:{}},serverInfo:{name:'pinnote',title:'InkPin',version:'1.1.0'},instructions:INSTRUCTIONS};

@@ -285,7 +285,7 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
                 .unwrap_or(0)
                 .saturating_add(1)
                 .max(now());
-            history.push(json!({"at":at,"op":"create","source":"agent","note":note}));
+            history.push(json!({"at":at,"op":"create","source":"agent","client":request["client"],"note":note}));
             if history.len() > 100 {
                 history.remove(0);
             }
@@ -293,6 +293,9 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
         return Ok(note);
     }
     let before = existing.ok_or("NOT_FOUND: 便签已永久删除")?;
+    if request.get("access").is_some_and(|access| !crate::integration::in_scope(access, &before)) {
+        return Err("NOT_FOUND_OR_OUT_OF_SCOPE".into());
+    }
     if op == "focus" {
         if before["lifecycle"] == "active" {
             file["notes"][id]["lastFocusedAt"] = json!(now());
@@ -493,7 +496,7 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
             .unwrap_or(0)
             .saturating_add(1)
             .max(now());
-        history.push(json!({"at":at,"op":op,"source":request["source"],"note":before}));
+        history.push(json!({"at":at,"op":op,"source":request["source"],"client":request["client"],"note":before}));
         if history.len() > 100 {
             history.remove(0);
         }
@@ -847,7 +850,15 @@ mod tests {
     #[test]
     fn agent_versions_can_be_restored_without_reopening_windows() {
         let mut f = file();
-        mutate(&mut f,&json!({"id":"a","op":"save","expectedRevision":1,"source":"agent","patch":{"content":"agent change"}})).unwrap();
+        let mut write = json!({"id":"a","op":"save","expectedRevision":1,"source":"agent","client":"Test Client","access":{"scope":"selected","tags":["shared"]},"patch":{"content":"agent change"}});
+        f["notes"]["a"]["tags"] = json!(["shared"]);
+        // Tag revocation doesn't bump the body revision; check again when applying a reviewed write.
+        assert!(crate::integration::in_scope(&write["access"], &f["notes"]["a"]));
+        f["notes"]["a"]["tags"] = json!([]);
+        assert!(mutate(&mut f,&write).unwrap_err().contains("OUT_OF_SCOPE"));
+        write["access"]["noteIds"] = json!(["a"]);
+        mutate(&mut f,&write).unwrap();
+        assert_eq!(f["history"][0]["client"], "Test Client");
         let at = f["history"][0]["at"].clone();
         mutate(
             &mut f,

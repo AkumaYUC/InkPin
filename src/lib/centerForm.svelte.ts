@@ -326,7 +326,7 @@ export class CenterForm {
     try {
       await getCurrentWindow().setAlwaysOnTop(next);
       await (await WebviewWindow.getByLabel('center-dock'))?.setAlwaysOnTop(next);
-      this.host.status(next ? '便签中心已置顶' : '已取消中心置顶');
+      this.host.status(next ? '窗口已置顶' : '已取消窗口置顶');
     } catch (error) { this.pinned = previous; this.host.status(`置顶失败：${error}`); }
     this.save();
   }

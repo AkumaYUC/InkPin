@@ -20,9 +20,13 @@ if (id) {
       if (!host) throw Error(`editor missing ${id}`);
       host.focus(); const sel = getSelection(); sel?.selectAllChildren(host); sel?.collapseToEnd();
       const marker = ` BENCH-${id}-${round}`;
-      for (const ch of marker) { document.execCommand('insertText', false, ch); await sleep(20); }
+      // Exercise individual input events without measuring background WebKit timer cadence.
+      for (const ch of marker) {
+        if (!document.execCommand('insertText', false, ch)) throw Error(`insert rejected ${id}`);
+      }
       if (!host.textContent?.includes(marker)) throw Error(`input lost ${id}`);
       await perfMark(`typed:${round}:${id}`);
+      await emit('bench-typed', { round, id });
     } catch (e) { await perfMark(`error:${e}`); }
   });
 }
@@ -54,11 +58,19 @@ export async function runScenario(hooks: {select: (id:string) => Promise<void>})
       query(''); await until(() => document.querySelectorAll('.list .note-row').length>1, 'clear search');
     }
     await perfMark('ready'); await sleep(2000);
-    for (let round=1;round<=2;round++) {
-      await perfMark(`input:${round}`); await emit('bench-edit',round);
-      // External verifier checks every persisted marker. Separate the debounce windows.
-      await sleep(4500);
-    }
+    const desktop = notes.filter(n => n.placement === 'desktop').map(n => n.id);
+    const typed = new Set<string>();
+    const unlisten = await listen<{round:number,id:string}>('bench-typed', ({payload}) => {
+      typed.add(`${payload.round}:${payload.id}`);
+    });
+    try {
+      for (let round=1;round<=2;round++) {
+        await perfMark(`input:${round}`); await emit('bench-edit',round);
+        await until(() => desktop.every(id => typed.has(`${round}:${id}`)), `wave ${round} input timeout`);
+        // External verifier checks every persisted marker. Separate the debounce windows.
+        await sleep(4500);
+      }
+    } finally { unlisten(); }
     await perfMark('idle'); await sleep(4000); await perfMark('done');
   } catch(e) { await perfMark(`error:${e}`); }
 }

@@ -12,10 +12,10 @@
         var dark = m === "dark" || (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         r.dataset.theme = dark ? "dark" : "light"; r.style.colorScheme = dark ? "dark" : "light";
         if (a.reduceMotion || matchMedia("(prefers-reduced-motion: reduce)").matches) r.dataset.motion = "reduce";
-        r.dataset.centerShadow = a.centerShadow || "standard"; r.dataset.noteShadow = a.noteShadow || "standard";
-        r.dataset.paperGrid = a.paperGrid === false ? "off" : "on";
+        r.dataset.centerShadow = a.centerShadow || "light"; r.dataset.noteShadow = a.noteShadow || "light";
+        r.dataset.paperGrid = a.paperGrid === true ? "on" : "off";
         var solid = matchMedia("(prefers-reduced-transparency: reduce)").matches;
-        var g = solid ? 0 : (typeof a.glass === "number" ? Math.max(0, Math.min(100, a.glass)) : a.glass === false ? 0 : 60);
+        var g = solid ? 0 : (typeof a.glass === "number" ? Math.max(0, Math.min(100, a.glass)) : a.glass === false ? 0 : 25);
         r.style.setProperty("--glass-chrome", g === 0 ? "100%" : Math.round((0.82 - 0.64 * g / 100) * 100) + "%");
         r.style.setProperty("--glass-page", g === 0 ? "100%" : Math.round((0.92 - 0.44 * g / 100) * 100) + "%");
         r.style.setProperty("--glass-note", g === 0 ? "100%" : Math.round((0.90 - 0.46 * g / 100) * 100) + "%");

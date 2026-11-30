@@ -6,12 +6,14 @@
  import { requestWindowVisibility } from '$lib/windowVisibility';
  import { clientGuides, mcpServersJson, setupPrompt, type ClientId, type McpPaths } from '$lib/mcpSetup';
  type Entry = NonNullable<NotesFile['history']>[number];
- let settings=$state({enabled:false,write:false,scope:'active',connectionFile:'',lastConnectedAt:null as number|null,listening:false});
+ type Proposal={reviewId:string;id:string;client:string;expectedRevision:number;patch:{title?:string;content?:string}};
+ let settings=$state({enabled:false,write:false,scope:'selected',noteIds:[] as string[],tags:[] as string[],connectionFile:'',lastConnectedAt:null as number|null,lastClient:'',pending:null as Proposal|null,listening:false});
  let history=$state<Entry[]>([]);let notes=$state<Record<string,PinNote>>({});let status=$state('');let busy=$state(false);
  const opLabel:Record<string,string>={create:'新建',save:'修改',archive:'归档',trash:'移到回收站',restore:'恢复',undo:'恢复前的版本',reminder:'提醒',appearance:'外观'};
  async function refresh(){
    try{
-     settings=await invoke('integration_status');
+      const next=await invoke<typeof settings>('integration_status');
+      settings={...next,noteIds:next.noteIds??[],tags:next.tags??[]};
      const file=await loadNotes(); notes=file.notes;
      // Agent changes, plus the version saved right before each restore so that one is visible too.
      history=(file.history??[]).filter(h=>h.source==='agent'||h.op==='undo').reverse();
@@ -36,12 +38,15 @@
  async function copy(text:string,done:string){
    try{await navigator.clipboard.writeText(text);status=done;}catch{status='复制失败，请手动选中复制';}
  }
- async function save(){try{await invoke('integration_configure',{enabled:settings.enabled,write:settings.write,scope:settings.scope});status='设置已保存';await refresh();}catch(e){status=`未保存：${e}`;}}
+ const active=$derived(Object.values(notes).filter(n=>n.lifecycle==='active'));
+ const availableTags=$derived([...new Set([...settings.tags,...active.flatMap(n=>n.tags??[])])].sort());
+ async function save(){busy=true;try{const {enabled,write,scope,noteIds,tags}=settings;await invoke('integration_configure',{enabled,write,scope,noteIds,tags});status='设置已保存';}catch(e){status=`未保存：${e}`;}finally{await refresh();busy=false;}}
+ async function review(reviewId:string,accept:boolean){busy=true;try{await invoke('integration_review',{reviewId,accept});status=accept?'已应用覆盖，可在修改记录中撤销':'已拒绝覆盖';}catch(e){status=String(e);}finally{await refresh();busy=false;}}
  /** The newest change to a note that nothing has changed since can simply be undone. */
  function isLatest(item:Entry){
    const current=notes[item.note.id];
    const newest=history.find(h=>h.note.id===item.note.id);
-   return item.source==='agent'&&newest===item&&current?.revision===(item.note.revision??0)+1;
+    return item.source==='agent'&&newest===item&&current?.revision===(item.note.revision??0)+(item.op==='create'?0:1);
  }
  async function restore(item:Entry){
    const id=item.note.id; const current=notes[id];
@@ -67,11 +72,34 @@
  }
 </script>
 <section>
- <label class="row"><span>启用本地 MCP</span><input type="checkbox" role="switch" bind:checked={settings.enabled} onchange={save}/></label>
- <label class="row"><span>允许客户端修改便签</span><input type="checkbox" role="switch" bind:checked={settings.write} onchange={save}/></label>
- <label class="row"><span>读写范围</span><select bind:value={settings.scope} onchange={save}><option value="active">普通便签</option><option value="all">全部（含归档与回收站）</option></select></label>
+  <label class="row"><span>启用本地 MCP</span><input type="checkbox" role="switch" disabled={busy} bind:checked={settings.enabled} onchange={save}/></label>
+  <label class="row"><span>允许客户端修改便签</span><input type="checkbox" role="switch" disabled={!settings.enabled||busy} bind:checked={settings.write} onchange={save}/></label>
+  <label class="row"><span>读写范围</span><select disabled={busy} bind:value={settings.scope} onchange={save}><option value="selected">指定便签或标签</option><option value="active">所有普通便签</option><option value="all">全部（含归档与回收站）</option></select></label>
+  {#if settings.scope==='selected'}
+    <fieldset disabled={busy}><legend>允许访问的普通便签</legend>
+      {#each active as note(note.id)}<label><input type="checkbox" value={note.id} bind:group={settings.noteIds} onchange={save}/> {note.title||'未命名便签'}</label>{/each}
+    </fieldset>
+    <fieldset disabled={busy}><legend>允许访问带有这些标签的普通便签</legend>
+      {#each availableTags as tag(tag)}<label><input type="checkbox" value={tag} bind:group={settings.tags} onchange={save}/> {tag}</label>{:else}<small>暂无标签</small>{/each}
+    </fieldset>
+  {/if}
  <p class="state" class:on={settings.enabled&&settings.listening}><i></i>{settings.enabled&&settings.listening?'本机连接已就绪':'集成已关闭'}{settings.lastConnectedAt?` · 最近连接 ${new Date(settings.lastConnectedAt).toLocaleString()}`:''}</p>
- <h3>接入 AI 客户端</h3>
+  {#if settings.lastConnectedAt}<small>最近客户端（自报）：{settings.lastClient||'未知客户端'}</small>{/if}
+  {#if settings.pending}
+    {@const p=settings.pending}
+    {@const n=notes[p.id]}
+    <h3>待确认的覆盖</h3><p>{p.client||'未知客户端'} · {n?.title||'未命名便签'} · 版本 {p.expectedRevision}</p>
+    {#each ['title','content'] as key}
+      {#if p.patch[key as keyof Proposal['patch']]!==undefined}
+        <small>当前{key==='title'?'标题':'正文'}</small><pre>{n?.[key as 'title'|'content']}</pre>
+        <small>拟替换为</small><pre>{p.patch[key as keyof Proposal['patch']]||'（空）'}</pre>
+      {/if}
+    {/each}
+    {#if n?.revision!==p.expectedRevision}<p>便签版本已变化，请拒绝此请求后重新读取。</p>{/if}
+    <button disabled={busy||n?.revision!==p.expectedRevision} onclick={()=>review(p.reviewId,true)}>确认覆盖</button>
+    <button disabled={busy} onclick={()=>review(p.reviewId,false)}>拒绝</button>
+  {/if}
+  <h3>接入 AI 客户端</h3>
  <p>复制提示词，发给任意一个 agent（如 Claude Code、Codex）。它会检查本机装了哪些客户端，只给装了的逐个配好，最后列出还需要你手动做的事。路径已自动填入。</p>
  {#if setup?.translocated}<p class="warn">驻墨正从临时位置运行（下载目录或磁盘映像）。请先把它拖进“应用程序”文件夹并重新打开，否则写进配置的路径之后会失效。</p>{/if}
  {#if setup&&!setup.scriptFile}<p class="warn">没有找到内置的 MCP 脚本，请重新安装驻墨。</p>{/if}
@@ -103,12 +131,13 @@
  <h3>客户端修改记录</h3>
  {#each history as item(item.at)}
    {@const latest=isLatest(item)}
-   <div class="change"><span>{item.note.title||'未命名便签'}<small>{new Date(item.at).toLocaleString()} · {item.source==='agent'?'agent ':''}{opLabel[item.op]??item.op}</small></span>
+    <div class="change"><span>{item.note.title||'未命名便签'}<small>{new Date(item.at).toLocaleString()} · {item.source==='agent'?`${item.client||'未知客户端'} · `:''}{opLabel[item.op]??item.op}</small></span>
      <button disabled={busy} title={latest?'撤销 agent 的这次修改':'用这次修改之前的版本替换当前内容'} onclick={()=>restore(item)}>{latest?'撤销这次修改':'恢复到此前版本'}</button></div>
  {:else}<p>暂无修改</p>{/each}
  <p role="status">{status}</p>
 </section>
 <style>
+ fieldset{border:0;margin:10px 0;padding:0;max-height:12rem;overflow:auto}fieldset label{display:block;font-size:12px;overflow-wrap:anywhere}legend{font-size:12px;color:var(--muted)}
  h3{font-size:13px;font-weight:600;margin:24px 0 6px;color:var(--text-strong)}
  .row{display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--hairline);font-size:13px}
  p,small{font-size:12px;color:var(--muted)}code{font-size:11px;overflow-wrap:anywhere;color:var(--text)}

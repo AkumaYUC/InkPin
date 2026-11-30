@@ -1,18 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import CenterWindowMenu from '../../components/CenterWindowMenu.svelte';
   import { slide } from 'svelte/transition';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, emit, emitTo } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap } from 'lucide-svelte';
   import { answerRelease } from '$lib/editorHandoff';
+  import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from '../editorTransfer';
   import { arrangeDesktopBounds, fitBounds } from '$lib/windowGeometry';
   import { validWindow } from '$lib/centerLayout';
   import { CenterForm } from '$lib/centerForm.svelte';
   import MilkdownEditor from '../../components/MilkdownEditor.svelte';
   import SourceEditor from '../../components/SourceEditor.svelte';
   import TemplateDialog from '../../components/TemplateDialog.svelte';
-  import { createNote, loadNotes, notesSnapshot, receiveNoteChange, saveNoteNow, scheduleNoteSave, flushNoteSave, noteOperation, hasLocalEdits, discardPendingSave, markEdited, markSettled, classifyChange, noteConflict, onNoteConflict, keepLocalVersion, takeRemoteVersion, NoteConflictError, type PinNote, type WireNoteChange } from '$lib/notesStore';
+  import { createNote, loadNotes, notesSnapshot, receiveNoteChange, saveNoteNow, scheduleNoteSave, flushNoteSave, noteOperation, markEdited, markSettled, classifyChange, noteConflict, onNoteConflict, keepLocalVersion, takeRemoteVersion, NoteConflictError, type PinNote, type WireNoteChange } from '$lib/notesStore';
   import DraftBanner from '../../components/DraftBanner.svelte';
   import { openNoteWindow, findNoteWindow } from '$lib/noteWindows';
   import { openQuickCapture } from '$lib/quickWindow';
@@ -29,18 +31,21 @@
   import { tick as settled } from 'svelte';
   import { createQuitGuard } from '$lib/quitGuard';
   import ReminderDialog from '../../components/ReminderDialog.svelte';
+  import { checkReminderPermission, isDue, reminderFeedback } from '$lib/notesStore';
   import { checklistProgress, extractOpenTasks, moveCompletedToBottom, toggleTaskAtLine } from '$lib/checklist';
   import NoteColorPicker from '../../components/NoteColorPicker.svelte';
   import { noteBackground, noteTint, noteDot, noteAccent, displayTitle } from '$lib/noteAppearance';
-  import { plainExcerpt, shortTime, listTime } from '$lib/excerpt';
+  import { shortTime, listTime } from '$lib/excerpt';
+  import { centerListIndex } from '$lib/centerList';
   import { sortable, moveAmong, arrange, type SortDrag } from '$lib/sortable';
   import { LIST_WIDTH, clampListWidth } from '$lib/centerLayout';
   import type { NoteTheme } from '$lib/settings';
   import { builtInTemplates, type NoteTemplate } from '$lib/templates';
-  import { starredFirst, noQuickFilters, quickFilterCount, passesQuickFilters, tagCounts, highlightParts, matchSnippet, trashDaysLeft } from '$lib/library';
+  import { starredFirst, noQuickFilters, quickFilterCount, tagCounts, highlightParts, matchSnippet, trashDaysLeft } from '$lib/library';
   import VersionDialog from '../../components/VersionDialog.svelte';
   import CenterStats from '../../components/CenterStats.svelte';
   import CommandPalette, { type PaletteCommand } from '../../components/CommandPalette.svelte';
+  import { desktopGroupCommands } from '$lib/desktopGroupCommands';
   import TodoBoard from '../../components/TodoBoard.svelte';
   import PixelMark from '../../components/PixelMark.svelte';
 
@@ -51,6 +56,13 @@
   let privacyMode = $state(false);
   let ghostIds = $state<Set<string>>(new Set());
   let sourceMode = $state(false);
+  const ime = compositionGuard();
+  let bookmark = $state<Bookmark>();
+  function resumeEditor(note: PinNote) {
+    if (note.lifecycle !== 'active' || (note.placement === 'desktop' && !note.window.collapsed)) return;
+    const incoming = receiveBookmark(note.id, 'center');
+    if (incoming) { bookmark = incoming; sourceMode = incoming.source; }
+  }
   let autoFocusId = $state('');
   let due = $state<PinNote[]>([]);
   let fileDropActive = $state(false);
@@ -92,19 +104,7 @@
   const editedAt = (n: PinNote) => n.editedAt ?? n.updatedAt;
   const positions = new Map<string, { from: number; to: number; scroll: number }>();
 
-  // List summaries (excerpt, to-do counts, search text) are derived once per note version.
-  const summaries = new Map<string, { note: PinNote; title: string; excerpt: string; plain: string; tasks: { done: number; total: number }; search: string }>();
-  function summary(n: PinNote) {
-    let s = summaries.get(n.id);
-    if (!s || s.note.content !== n.content || s.note.title !== n.title || s.note.tags !== n.tags) {
-      const title = displayTitle(n.title, n.content);
-      const plain = plainExcerpt(n.content, 4000, { title: n.title || title });
-      s = { note: n, title, plain, excerpt: matchSnippet(plain, '', 100), tasks: checklistProgress(n.content), search: `${n.title}\n${n.content}\n${(n.tags ?? []).join(' ')}`.toLowerCase() };
-      summaries.set(n.id, s);
-    }
-    return s;
-  }
-  const openTodos = (n: PinNote) => { const t = summary(n).tasks; return t.total - t.done; };
+  const { summary, openTodos, filterNotes, prune } = centerListIndex();
   let quick = $state(noQuickFilters());
   let filterMenu = $state(false);
   let statsOpen = $state(false);
@@ -112,14 +112,7 @@
   let tagDraft = $state<string | null>(null);
   const tagsInUse = $derived(tagCounts(notes));
   const arranged = $derived(starredFirst(arrange(notes, order)));
-  const visible = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    return arranged.filter(n =>
-      (filter === 'desktop' ? n.lifecycle === 'active' && n.placement === 'desktop' : n.lifecycle === filter) &&
-      (!q || summary(n).search.includes(q)) &&
-      passesQuickFilters(n, quick, openTodos(n))
-    );
-  });
+  const visible = $derived(filterNotes(arranged, filter, query, quick));
   const starredSplitIndex = $derived.by(() => {
     if (filter !== 'active' && filter !== 'desktop') return -1;
     const firstRegular = visible.findIndex(n => !n.starredAt);
@@ -143,16 +136,17 @@
   async function refresh() {
     const all = (await notesSnapshot()).notes;
     notes = Object.values(all).sort((a, b) => editedAt(b) - editedAt(a));
-    for (const id of summaries.keys()) if (!all[id]) summaries.delete(id);
-    due = notes.filter(n => n.lifecycle === 'active' && n.reminder?.state === 'delivered');
+    prune(all);
+    due = notes.filter(n => n.lifecycle === 'active' && isDue(n.reminder));
   }
   async function run(action: () => Promise<void>) {
     if (busy) return;
     busy = true;
-    try { await action(); } catch (e) { status = String(e); } finally { busy = false; }
+    try { await action(); } catch (e) { status = errorText(e); } finally { busy = false; }
   }
   /** Save the open draft now (switch, handoff, window change, quit). A failure keeps the draft and throws. */
   async function persist() {
+    ime.assertReady();
     editor?.flush();
     if (draft && editable) {
       const pos = editor?.capture();
@@ -163,7 +157,7 @@
   }
   async function leaveDraft() {
     try { await persist(); return true; }
-    catch (e) { status = e instanceof NoteConflictError ? '先处理这张便签的版本冲突，再切换' : '草稿未保存，仍停留在这张便签'; return false; }
+    catch (e) { status = e instanceof NoteConflictError ? '先处理这张便签的版本冲突，再切换' : e instanceof CompositionPendingError ? e.message : '草稿未保存，仍停留在这张便签'; return false; }
   }
   async function select(id: string, force = false) {
     if (id === selected && draft && !force) { menu = false; return; }
@@ -171,6 +165,8 @@
     const note = (await notesSnapshot()).notes[id];
     if (!note) return;
     selected = id;
+    if (draft?.id !== id) bookmark = undefined;
+    resumeEditor(note);
     draft = structuredClone($state.snapshot(note));
     conflict = Boolean(noteConflict(id));
     saveError = '';
@@ -251,6 +247,8 @@
   }
   function toggleSource() {
     if (!draft || !editable) return;
+    try { ime.assertReady(); } catch (error) { status = errorText(error); return; }
+    bookmark = undefined;
     editor?.flush();
     sourceMode = !sourceMode;
   }
@@ -444,7 +442,10 @@
     if (ghostIds.has(targetId)) {
       await invoke('exit_note_ghost', { id: targetId }).catch(() => undefined);
     }
-    await openNoteWindow(note, { locate: true });
+    ime.assertReady();
+    if (draft?.id === targetId && editable) sendBookmark(targetId, 'desktop', captureBookmark(editor?.capture()));
+    try { await openNoteWindow(note, { locate: true }); }
+    catch (error) { sendBookmark(targetId, 'desktop'); throw error; }
     if (draft?.id === targetId || !id) await select(note.id);
     status = '已展开并高亮桌面便签';
   }
@@ -474,7 +475,7 @@
     const result = await noteOperation(current, 'appearance', { patch: { starredAt: current.starredAt ? null : Date.now() } });
     if (draft?.id === id) draft = { ...draft, starredAt: result?.starredAt };
     await refresh();
-    status = result?.starredAt ? '已收藏，固定在列表顶部' : '已取消收藏';
+    status = result?.starredAt ? '已加入列表收藏，固定在列表顶部' : '已取消列表收藏';
   }
   async function setTags(tags: string[]) {
     if (!draft) return;
@@ -590,6 +591,7 @@
     return d.getTime();
   }
   async function snoozeDue(id: string, at: number | null) {
+    await checkReminderPermission(at);
     const n = (await loadNotes()).notes[id];
     if (!n) return;
     const updated = await noteOperation(n, 'reminder', { at });
@@ -728,7 +730,7 @@
     } catch (error) { status = `导出失败：${error}`; }
   }
   function dropRow(id: string, index: number | null, target: Element | null) {
-    if (index !== null) { order = moveAmong(arranged.map(n => n.id), visible.map(n => n.id), id, index); return; }
+    if (index !== null) { order = moveAmong(arranged.map(n => n.id), pageNotes.map(n => n.id), id, index); return; }
     if (target?.closest('[data-drop-desktop]')) void run(async () => { await select(id); await desktop(); });
     else if (target?.closest('.tabs')) void run(() => select(id));
   }
@@ -826,6 +828,7 @@
   const draftAccent = $derived(draft ? noteAccent(draft.theme, draft.customColor, dark) : undefined);
   const totalOpenTodos = $derived(notes.filter(n => n.lifecycle === 'active').reduce((sum, n) => sum + openTodos(n), 0));
   const paletteCommands = $derived<PaletteCommand[]>([
+    ...desktopGroupCommands(notes, action => run(async () => { status = await action(); })),
     { id: 'quick', label: '唤起快速速记条（HUD）', hint: `${mac ? '⌘⌥Space' : 'Alt+Shift+Space'}`, keywords: 'quick capture hud suji', icon: Zap, run: () => void openQuickCapture() },
     { id: 'new', label: '新建空白便签', hint: `${mac ? '⌘' : 'Ctrl+'}N`, keywords: 'new create xinjian', icon: Plus, run: () => run(() => create()) },
     { id: 'clipboard', label: '从剪贴板新建便签', keywords: 'clipboard paste jianqieban', icon: ClipboardPaste, run: () => run(createFromClipboard) },
@@ -898,7 +901,7 @@
     tabs = session.tabs.filter(id => notes.some(n => n.id === id));
     order = session.order; listWidth = session.listWidth;
     const last = notes.find(n => n.id === session.selected);
-    if (last) { selected = last.id; draft = structuredClone($state.snapshot(last)); if (!tabs.includes(last.id)) tabs = [...tabs, last.id]; revision++; }
+    if (last) { selected = last.id; resumeEditor(last); draft = structuredClone($state.snapshot(last)); if (!tabs.includes(last.id)) tabs = [...tabs, last.id]; revision++; }
     restored = true;
     return session;
   }
@@ -957,6 +960,7 @@
       const n = payload.note;
       if (!draft || payload.id !== draft.id || !n || payload.op === 'focus') return;
       if (payload.op === 'window') {
+        if (!editable && n.window.collapsed) resumeEditor(n);
         draft = { ...draft, window: n.window }; if (handoff === payload.id) handoff = ''; void form.syncDock(); return;
       }
       if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, starredAt: n.starredAt, tags: n.tags }; return; }
@@ -967,6 +971,7 @@
         conflict = true; status = '这张便签刚在别处被修改，你的草稿已保留'; return;
       }
       if (verdict === 'apply') {
+        if (n.placement === 'center' && draft.placement !== 'center') resumeEditor(n);
         const changed = draft.content !== n.content || draft.placement !== n.placement || draft.lifecycle !== n.lifecycle;
         draft = structuredClone(n); if (changed) revision++;
       }
@@ -991,13 +996,22 @@
     const release = listen<{ id: string }>('release-note-editor', async ({ payload }) => {
       const id = payload.id;
       try {
-        if (draft?.id === id) { editor?.flush(); handoff = id; clearTimeout(handoffTimer); handoffTimer = setTimeout(() => { if (handoff === id) handoff = ''; }, 5000); }
+        if (draft?.id === id && editable) {
+          ime.assertReady();
+          editor?.flush();
+          bookmark = captureBookmark(editor?.capture());
+          sendBookmark(id, 'desktop', bookmark);
+          handoff = id;
+          clearTimeout(handoffTimer);
+          handoffTimer = setTimeout(() => { if (handoff === id) handoff = ''; }, 5000);
+        }
         await flushNoteSave(id);
         await answerRelease(id, true);
       } catch (error) {
         if (handoff === id) handoff = '';
-        status = `草稿未保存，桌面便签保持收起：${error}`;
-        await answerRelease(id, false, `便签中心的草稿未保存：${error}`);
+        sendBookmark(id, 'desktop');
+        status = `草稿未保存，桌面便签保持收起：${errorText(error)}`;
+        await answerRelease(id, false, `便签中心的草稿未保存：${errorText(error)}`);
       }
     });
     const dockHello = listen('center-dock-hello', () => void form.syncDock());
@@ -1053,7 +1067,7 @@
       if (!quitGuard.begin(attempt)) return;
       document.body.inert = true;
       try { await setup; await persist(); await invoke('quit_save_complete', { success: true, attempt }); }
-      catch (error) { if (quitGuard.isCurrent(attempt)) document.body.inert = false; status = String(error); await invoke('quit_save_complete', { success: false, attempt }); }
+      catch (error) { if (quitGuard.isCurrent(attempt)) document.body.inert = false; status = errorText(error); await invoke('quit_save_complete', { success: false, attempt }); }
     }
     const quit = listen<number>('save-before-quit', e => void saveForQuit(e.payload));
     void quit.then(async () => { const attempt = await invoke<number | null>('pending_quit'); if (attempt != null) void saveForQuit(attempt); });
@@ -1068,7 +1082,7 @@
   });
 </script>
 
-<svelte:window bind:innerWidth={width} onkeydown={handleGlobalKeydown} ondragover={handleBrowserDragOver} ondragleave={handleBrowserDragLeave} ondrop={handleBrowserDrop} />
+<svelte:window onfocusin={rememberEditorFocus} oncompositionstart={ime.start} oncompositionend={ime.end} bind:innerWidth={width} onkeydown={handleGlobalKeydown} ondragover={handleBrowserDragOver} ondragleave={handleBrowserDragLeave} ondrop={handleBrowserDrop} />
 {#if form.snapHint}<div class="snap-hint side-{form.snapHint}" role="status"><span>松手收起到{form.snapHint === 'left' ? '左' : '右'}侧边缘</span></div>{/if}
 {#if fileDropActive}
   <div class="drop-overlay" role="status" transition:reveal>
@@ -1138,6 +1152,7 @@
               <button class="due-title" onclick={() => run(() => select(item.id))}>{displayTitle(item.title, item.content)}</button>
               <button class="due-close" aria-label="关闭提醒" title="关闭提醒" onclick={() => run(() => snoozeDue(item.id, null))}><X size={13} /></button>
             </div>
+            {#if item.reminder}<small>{reminderFeedback(item.reminder)}</small>{/if}
             <div class="due-snooze">
               <button onclick={() => run(() => snoozeDue(item.id, Date.now() + 10 * 60000))}>+10分</button>
               <button onclick={() => run(() => snoozeDue(item.id, Date.now() + 3600000))}>+1时</button>
@@ -1171,7 +1186,7 @@
             </button>
             {#if note.lifecycle === 'active'}
               <span class="row-quick">
-                <button type="button" class:lit={Boolean(note.starredAt)} title={note.starredAt ? '取消收藏' : '收藏'} aria-label={note.starredAt ? '取消收藏' : '收藏'} onclick={e => { e.stopPropagation(); void run(() => toggleStar(note.id)); }}><Star size={12} /></button>
+                <button type="button" class:lit={Boolean(note.starredAt)} title={note.starredAt ? '取消列表收藏' : '列表收藏'} aria-label={note.starredAt ? '取消列表收藏' : '列表收藏'} onclick={e => { e.stopPropagation(); void run(() => toggleStar(note.id)); }}><Star size={12} /></button>
                 <button type="button" title={note.placement === 'desktop' ? '定位桌面窗口' : '放到桌面'} aria-label={note.placement === 'desktop' ? '定位桌面窗口' : '放到桌面'} onclick={e => { e.stopPropagation(); void run(() => desktop(note.id)); }}><Monitor size={12} /></button>
               </span>
             {/if}
@@ -1246,11 +1261,17 @@
         </div>
       {/if}
       <div class="window-tools">
+        {#if !narrow}
         <button class="theme-switch" class:dark role="switch" aria-checked={dark} aria-label="深色模式" title={dark ? '切换到浅色' : '切换到深色'} onclick={e => void toggleTheme(e)}><span class="knob">{#if dark}<Moon size={11} />{:else}<Sun size={11} />{/if}</span></button>
-        <button class="pin" class:on={form.pinned} aria-pressed={form.pinned} aria-label={form.pinned ? '取消置顶便签中心' : '置顶便签中心'} title={form.pinned ? '取消置顶便签中心' : '置顶便签中心'} onclick={() => form.setPinned(!form.pinned)}><PixelMark variant="pin" size={16} filled={form.pinned} /></button>
-        <button aria-label="收起到左侧边缘" title="收起到左侧边缘 · 也可以把窗口拖到屏幕左边缘" onclick={() => form.collapse('left')}><ChevronsLeft size={16} /></button>
-        <button aria-label="收起到右侧边缘" title="收起到右侧边缘 · 也可以把窗口拖到屏幕右边缘" onclick={() => form.collapse('right')}><ChevronsRight size={16} /></button>
+        <button class="pin" class:on={form.pinned} aria-pressed={form.pinned} aria-label={form.pinned ? '取消窗口置顶' : '窗口置顶'} title={form.pinned ? '取消窗口置顶' : '窗口置顶'} onclick={() => form.setPinned(!form.pinned)}><PixelMark variant="pin" size={16} filled={form.pinned} /></button>
+        {/if}
         <button aria-label="收起为小条" title="收起为小条" onclick={() => form.collapseToBar()}><Minimize2 size={15} /></button>
+        {#if narrow}
+          <CenterWindowMenu pinned={form.pinned} {dark} onPin={() => form.setPinned(!form.pinned)} onTheme={() => void toggleTheme()} onDock={side => form.collapse(side)} />
+        {:else}
+          <button aria-label="收起到左侧边缘" title="收起到左侧边缘" onclick={() => form.collapse('left')}><ChevronsLeft size={15} /></button>
+          <button aria-label="收起到右侧边缘" title="收起到右侧边缘" onclick={() => form.collapse('right')}><ChevronsRight size={15} /></button>
+        {/if}
       </div>
     </header>
     <div class="work-body">
@@ -1258,7 +1279,7 @@
         <div class="title-row" class:no-tags={!draft.tags?.length && tagDraft === null}>
           <input aria-label="便签标题" placeholder={displayTitle(draft.title, draft.content)} value={draft.title} readonly={!editable} oninput={e => update({ title: e.currentTarget.value })} />
           {#if draft.lifecycle === 'active'}
-            <button class="star" class:on={Boolean(draft.starredAt)} aria-pressed={Boolean(draft.starredAt)} aria-label={draft.starredAt ? '取消收藏' : '收藏'} title={draft.starredAt ? '取消收藏' : '收藏：固定在列表顶部'} onclick={e => { const el = e.currentTarget; if (!draft?.starredAt) { const c = centerOf(el); sparkle(c.x, c.y, '#e9a23b'); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); } void run(() => toggleStar(draft!.id)); }}><Star size={16} /></button>
+            <button class="star" class:on={Boolean(draft.starredAt)} aria-pressed={Boolean(draft.starredAt)} aria-label={draft.starredAt ? '取消列表收藏' : '列表收藏'} title={draft.starredAt ? '取消列表收藏' : '列表收藏：固定在列表顶部'} onclick={e => { const el = e.currentTarget; if (!draft?.starredAt) { const c = centerOf(el); sparkle(c.x, c.y, '#e9a23b'); el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); } void run(() => toggleStar(draft!.id)); }}><Star size={16} /></button>
             <NoteColorPicker theme={draft.theme} customColor={draft.customColor} onChange={changeColor} />
           {/if}
           {#if draft.reminder}<button class="time" onclick={() => (reminderOpen = true)}>{shortTime(draft.reminder.at)}</button>{/if}
@@ -1289,9 +1310,11 @@
                   <button role="menuitem" onclick={() => run(() => operation('restore'))}><ArchiveRestore size={14} />恢复到中心</button>
                   {#if draft.lifecycle === 'trash'}<button role="menuitem" class="danger" onclick={() => run(() => operation('purge'))}><Trash2 size={14} />永久删除</button>{/if}
                 {/if}
-                <hr aria-hidden="true" />
-                <button role="menuitem" onclick={() => run(async () => { if (!draft) return; menu = false; await duplicateNote(draft.id); })}><CopyPlus size={14} />保留草稿为新便签</button>
-                <button role="menuitem" onclick={() => run(async () => { if (!draft) return; menu = false; editor?.flush(); const fresh = (await loadNotes()).notes[draft.id]; if (hasLocalEdits(draft.id) && !window.confirm('放弃本地草稿并载入已保存版本？')) return; discardPendingSave(draft.id); conflict = false; saveError = ''; draft = fresh; revision++; })}><RefreshCw size={14} />重新载入已保存版本</button>
+                {#if conflict || saveError}
+                  <hr aria-hidden="true" />
+                  <button role="menuitem" onclick={() => { menu = false; void run(() => takeTheirs()); }}><CopyPlus size={14} />保留草稿并载入已保存版本</button>
+                  {#if !conflict}<button role="menuitem" onclick={() => { menu = false; void run(retrySave); }}><RefreshCw size={14} />重试保存</button>{/if}
+                {/if}
               </div>
             {/if}
           </div>
@@ -1315,11 +1338,11 @@
           <div class="editor-area">
             <DraftBanner {conflict} error={saveError} busy={busy} onKeepMine={() => run(keepMine)} onTakeTheirs={() => run(() => takeTheirs())} onRetry={() => run(retrySave)} />
             {#key `${selected}:${revision}`}
-              <div class="work-pane">
+              <div class="work-pane" use:restoreBookmark={{ mark: bookmark, done: () => (bookmark = undefined) }}>
                 {#if sourceMode}
                   <SourceEditor bind:this={sourceEditor} value={draft.content} autoFocus={autoFocusId === selected} onChange={content => update({ content })} />
                 {:else}
-                  <MilkdownEditor bind:this={editor} value={draft.content} autoFocus={autoFocusId === selected} onChange={content => { if (autoFocusId === selected) autoFocusId = ''; update({ content }); }} onEdit={() => markEdited(selected)} onSettled={() => markSettled(selected)} initialPosition={positions.get(selected)} onReminder={() => (reminderOpen = true)} onArchive={() => void run(() => operation('archive'))} />
+                  <MilkdownEditor bind:this={editor} value={draft.content} autoFocus={autoFocusId === selected} onChange={content => { if (autoFocusId === selected) autoFocusId = ''; update({ content }); }} onEdit={() => markEdited(selected)} onSettled={() => markSettled(selected)} initialPosition={richPosition(bookmark) ?? positions.get(selected)} onReminder={() => (reminderOpen = true)} onArchive={() => void run(() => operation('archive'))} />
                 {/if}
               </div>
             {/key}
@@ -1367,7 +1390,7 @@
     {#if ctxMenu.kind === 'row' && ctxNote}
       {#if ctxNote.lifecycle === 'active'}
         <button role="menuitem" onclick={() => { const id = ctxNote.id; ctxMenu = null; void run(() => desktop(id)); }}><Monitor size={14} />{ctxNote.placement === 'desktop' ? '定位桌面窗口' : '放到桌面'}</button>
-        <button role="menuitem" onclick={() => { const id = ctxNote.id; ctxMenu = null; void run(() => toggleStar(id)); }}><Star size={14} />{ctxNote.starredAt ? '取消收藏' : '收藏'}</button>
+        <button role="menuitem" onclick={() => { const id = ctxNote.id; ctxMenu = null; void run(() => toggleStar(id)); }}><Star size={14} />{ctxNote.starredAt ? '取消列表收藏' : '列表收藏'}</button>
         <button role="menuitem" onclick={() => { const id = ctxNote.id; ctxMenu = null; void copyNoteMarkdown(id); }}><Copy size={14} />复制 Markdown</button>
         <button role="menuitem" onclick={() => { const id = ctxNote.id; ctxMenu = null; void run(() => duplicateNote(id)); }}><CopyPlus size={14} />复制副本</button>
         <hr aria-hidden="true" />
@@ -1566,7 +1589,7 @@
 
   /* Work area: tabs + work-body (title, editor, status). */
   .work { grid-column: 2; grid-row: 1; display: grid; grid-template-rows: 44px minmax(0, 1fr); min-width: 0; min-height: 0; color: var(--pin-text); }
-  .work-body { display: grid; grid-template-rows: auto minmax(0, 1fr) 30px; min-width: 0; min-height: 0; background: var(--pin-bg); transition: background var(--motion-fast), color var(--motion-fast); }
+  .work-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 30px; min-width: 0; min-height: 0; background: var(--pin-bg); transition: background var(--motion-fast), color var(--motion-fast); }
   .work.ink { --pin-text: #f5f5f5; --pin-heading: #ffffff; --pin-muted: #aaaaaa; --pin-border: #ffffff20; --pin-accent: #93b4ff; --pin-accent-strong: #b6cdff; --pin-active: #343434; }
   :global([data-theme="dark"]) .work[style*="--note-tint"] { --pin-bg: color-mix(in srgb, var(--note-tint) 10%, var(--surface)) !important; }
 

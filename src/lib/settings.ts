@@ -51,7 +51,7 @@ export const macDefaultShortcuts: ShortcutConfig = {
 
 export const defaultShortcuts: ShortcutConfig = windowsDefaultShortcuts;
 
-export const defaultAppearance: AppearanceSettings = { theme: "system", centerShadow: "standard", noteShadow: "standard", reduceMotion: false, glass: 60, celebrate: true, editorFontSize: 14, paperGrid: true };
+export const defaultAppearance: AppearanceSettings = { theme: "system", centerShadow: "light", noteShadow: "light", reduceMotion: false, glass: 25, celebrate: false, editorFontSize: 14, paperGrid: false };
 export const defaultBehavior: BehaviorSettings = { edgeSnap: true, hoverPreview: true, restoreSession: true, hideFromCapture: false, fadeOnBlur: false };
 
 export const defaultSettings: AppSettings = {

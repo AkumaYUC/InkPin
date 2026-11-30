@@ -35,7 +35,8 @@ test('MCP connects over loopback and propagates version conflicts',async()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
     const path=join(dir,'connection.json');await writeFile(path,JSON.stringify({port:server.address().port,token:'test-only'}));
-    const replies=await request(path,[{method:'tools/call',params:{name:'read_note',arguments:{id:'a'}}},{method:'tools/call',params:{name:'update_note',arguments:{id:'a',content:'旧草稿',expectedRevision:1}}}]);
+    const [, ...replies]=await request(path,[{method:'initialize',params:{clientInfo:{name:'Test Client'}}},{method:'tools/call',params:{name:'read_note',arguments:{id:'a'}}},{method:'tools/call',params:{name:'update_note',arguments:{id:'a',content:'旧草稿',expectedRevision:1}}}]);
+    assert.equal(received[1].client,'Test Client');
     assert.equal(JSON.parse(replies[0].result.content[0].text).revision,2);
     assert.equal(replies[1].result.isError,true);assert.match(replies[1].result.content[0].text,/VERSION_CONFLICT/);
     assert.equal(received[0].token,'test-only');assert.equal(received[1].arguments.expectedRevision,1);

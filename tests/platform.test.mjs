@@ -56,9 +56,13 @@ for (const [platform, alt, modifier, defaults] of [
     const { settings } = loadPlatform(platform);
     const fresh = await settings.loadSettings();
     assert.deepEqual(Object.values(fresh.shortcuts), defaults);
-    assert.equal(fresh.appearance.celebrate, true);
-    assert.equal(fresh.appearance.glass, 60);
-    assert.equal(fresh.appearance.paperGrid, true);
+    assert.equal(fresh.appearance.celebrate, false);
+    assert.equal(fresh.appearance.glass, 25);
+    assert.equal(fresh.appearance.paperGrid, false);
+    assert.equal(fresh.appearance.noteShadow, 'light');
+    assert.equal(fresh.appearance.centerShadow, 'light');
+    const saved = { celebrate: true, glass: 60, paperGrid: true, noteShadow: 'standard' };
+    assert.deepEqual({ ...settings.normalizeAppearance(saved) }, { ...fresh.appearance, ...saved });
     assert.equal(settings.normalizeAppearance({ glass: false, celebrate: false, paperGrid: false }).glass, 0);
     assert.equal(settings.normalizeAppearance({ glass: false, celebrate: false, paperGrid: false }).celebrate, false);
     assert.equal(settings.normalizeAppearance({ glass: false, celebrate: false, paperGrid: false }).paperGrid, false);

@@ -1,5 +1,13 @@
 # macOS native performance acceptance
 
+## Isolated 300×5 diagnosis
+
+Three consecutive single-cell launches of the original paged executable failed with `caffeinate -di`. In runs 2 and 3, the center broadcast wave two before any of the five editors had finished wave one. Editors then reported missing input markers. In run 1, two editors reported completing wave two after the center had already marked the scenario done. The observer could terminate the app mid-input. The fixed 4.5 s delay was insufficient to establish that typing had completed. The earlier clamshell sleep explains a 97 s observer gap in `paged-results/300x5.json`. The separate historical `input:1` timeout had a maximum observer gap of 629 ms and its cause remains undetermined.
+
+Requiring all five acknowledgements before advancing improved the paced workload to 2/3 passes (`isolated-300x5/barrier-*`). On the failed launch the first wave took 12.3 s to type and reached disk. The center never marked the start of wave two. A native thread sample found the main thread waiting for events in 649 of 652 samples. The sample does not identify what happened in the separate WebKit processes.
+
+The current workload issues one insertion per character in a burst in each editor. It retains both waves, per-editor acknowledgement, normal autosave and the independent disk check. It drops the synthetic 20 ms per-character timer, so these runs exercise burst input. Use the paced traces above when comparing typing durations.
+
 ## Paged list retest
 
 The center now renders 40 rows per page and searches the entire library. The four baseline failures passed on the paged build. Both waves of input reached disk in every retested case. Times below are maxima across five samples. RSS sums the app and its attributed WebKit processes. Raw results and binary hash are in `paged-results/`.
@@ -41,8 +49,12 @@ In a logged-in macOS GUI session with project dependencies, Rust, Xcode command-
 RUN=$(mktemp -d)
 bash scripts/perf/native-build.sh "$RUN/bin"
 python3 scripts/perf/native-run.py "$RUN/bin/InkPinPerf" "$RUN/results"
-# Single cell, separate evidence directory:
-python3 scripts/perf/native-run.py "$RUN/bin/InkPinPerf" "$RUN/recheck" --cases 300x20
+# Three serial fresh launches with separate evidence directories. Keep the lid open.
+failed=0
+for i in 1 2 3; do
+  caffeinate -di python3 scripts/perf/native-run.py "$RUN/bin/InkPinPerf" "$RUN/recheck-$i" --cases 300x5 --sample-stall || failed=1
+done
+test "$failed" = 0
 ```
 
 The runner exits nonzero on any failed cell and continues measuring the remaining cells. It uses a temp HOME, debug-only data override, alternate compiled Tauri identifier (`org.inkpin.nativeperf`), per-launch bundle ID/executable name, and PID-specific termination. It opens real visible windows; leave the test windows alone. The injected scenario only exists in the disposable frontend copy.
@@ -51,5 +63,5 @@ The runner exits nonzero on any failed cell and continues measuring the remainin
 
 - `native-run.py:seed` deterministically writes actual v2 `notes.json` records with unique titles, Markdown bodies and desktop/window state. The app loads these through its normal storage and restores its own windows. No real notes are copied.
 - Five repetitions each. Quick: existing hidden window through `openQuickCapture()` to confirmed native visibility. Switch: center select handler through the correct note body appearing in ProseMirror. Search: input event through exactly one matching row in the list. These are software-observable endpoints, not display paint or hardware key-to-screen latency. Local acceptance budgets (maximum, ms): 150 / 250 / 250 respectively.
-- Two broadcasts 4.5 s apart drive simultaneous character insertion in the expanded Milkdown editors. Each editor verifies its distinct marker locally. The independent observer reads `notes.json` and timestamps when every target contains its marker for that wave. It does not force a flush. Timings include background WebKit scheduling; the observer's sampling period is approximately 0.5 s. A missing wave means not observed before stop, not necessarily permanent data loss.
+- Two broadcasts drive simultaneous character insertion in the expanded Milkdown editors. The center waits up to 30 s for every target to acknowledge its local marker, then allows 4.5 s for debounce. The independent observer reads `notes.json`, timestamps when every target contains its marker for each wave and checks both sets of markers at the end. It does not force a flush. The observer samples approximately every 0.5 s and flags gaps over 15 s as interrupted runs.
 - `marks` contain backend wall-clock times for stage boundaries and per-editor completions. `allPersistedAt` is keyed by wave. `rssKiBSamples` contains `[epochMs, [[pid,rssKiB],…]]`: native app plus only WebKit processes for which macOS names that app PID as responsible. Sum within a timestamp for trend; maximum sum divided by 1024 gives the table's peak. Memory is diagnostic; no arbitrary leak threshold is imposed.

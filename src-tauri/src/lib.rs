@@ -1187,6 +1187,7 @@ pub fn run() {
             integration::integration_status,
             integration::integration_setup,
             integration::integration_configure,
+            integration::integration_review,
             load_templates,
             upsert_template,
             delete_template,
