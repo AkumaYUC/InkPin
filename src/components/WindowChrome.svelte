@@ -207,7 +207,7 @@
           <CircleAlert class="capsule-error-icon" size={13} aria-hidden="true" />
         {:else}
           <button class="mini-button" class:on={settings.alwaysOnTop} type="button" aria-pressed={settings.alwaysOnTop}
-            title={settings.alwaysOnTop ? '取消置顶' : '置顶'} aria-label={settings.alwaysOnTop?'取消置顶':'置顶'} onclick={e=>{e.stopPropagation();onTogglePin();}}><PixelMark variant="pin" size={14} filled={settings.alwaysOnTop} /></button>
+            title={settings.alwaysOnTop ? '取消窗口置顶' : '窗口置顶'} aria-label={settings.alwaysOnTop?'取消窗口置顶':'窗口置顶'} onclick={e=>{e.stopPropagation();onTogglePin();}}><PixelMark variant="pin" size={14} filled={settings.alwaysOnTop} /></button>
           <button class="mini-button" type="button" title="展开" aria-label="展开便签" onclick={e=>{e.stopPropagation();if(!transitioning)onToggleCollapsed();}}><Maximize2 size={13} /></button>
         {/if}
       </div>
@@ -217,16 +217,16 @@
     {/if}
     <header class="dragbar" inert={collapsed || transitioning} aria-hidden={collapsed} role="presentation"
       onpointerdown={onStartDrag} ondblclick={dragbarDoubleClick} onwheel={dragbarWheel}>
-      <span class="drag-grip" title="拖动便签 · 双击收起为胶囊 · 靠近左右边缘可收纳"><GripVertical size={13}/></span>
+      <span class="drag-grip" title="拖动便签"><GripVertical size={13}/></span>
       <button class="dot-button" type="button" title="便签颜色" aria-label="便签颜色" onclick={onPickColor}><i class="color-dot" aria-hidden="true"></i></button>
       <input class="title-input" aria-label="便签标题" placeholder={shownTitle} value={title}
         oninput={(event) => onTitleChange(event.currentTarget.value)} />
       <div class="header-actions">
         <button class="pin-button" class:on={settings.alwaysOnTop} type="button" aria-pressed={settings.alwaysOnTop}
-          title={`${settings.alwaysOnTop ? '取消置顶' : '置顶'}（${pinShortcut}）`} aria-label={settings.alwaysOnTop?'取消置顶':'置顶'} onclick={onTogglePin}>
+          title={`${settings.alwaysOnTop ? '取消窗口置顶' : '窗口置顶'}（${pinShortcut}）`} aria-label={settings.alwaysOnTop?'取消窗口置顶':'窗口置顶'} onclick={onTogglePin}>
           <PixelMark variant="pin" size={16} filled={settings.alwaysOnTop} />
         </button>
-        <button bind:this={collapseButton} class="collapse-button" type="button" title="收起便签 · 也可双击标题栏" aria-label="收起便签" onclick={onToggleCollapsed}>
+        <button bind:this={collapseButton} class="collapse-button" type="button" title="收起便签" aria-label="收起便签" onclick={onToggleCollapsed}>
           <Minimize2 size={16} />
         </button>
         {#if !collapsed}

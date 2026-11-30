@@ -34,6 +34,15 @@ function loadStore(invoke) {
   return load(resolve('src/lib/notesStore.ts'));
 }
 
+test('snoozing requires notification permission and clearing always remains available', async () => {
+  let permission = 'Denied';
+  const store = loadStore(async () => permission);
+  await assert.rejects(store.checkReminderPermission(123), /系统设置/);
+  await store.checkReminderPermission(null);
+  permission = 'Granted';
+  await store.checkReminderPermission(123);
+});
+
 test('failed older save cannot replace a newer pending draft', async () => {
   let rejectWrite;
   let started;

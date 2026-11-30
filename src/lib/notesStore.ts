@@ -16,11 +16,33 @@ export type NoteWindowState = {
   height: number;
 };
 
+type Reminder = {
+  at: number;
+  state: 'pending' | 'due' | 'delivered' | 'paused';
+  notification?: { state: 'attempted' } | { state: 'failed'; error: string };
+};
+
+export function isDue(reminder: Reminder | null | undefined): reminder is Reminder & { state: 'due' | 'delivered' } {
+  return reminder?.state === 'due' || reminder?.state === 'delivered'; // Older libraries used delivered for claims.
+}
+
+export function reminderFeedback(reminder: Reminder) {
+  if (reminder.notification?.state === 'failed') return `通知失败：${reminder.notification.error}。请检查系统通知设置后延后提醒`;
+  if (reminder.notification?.state === 'attempted') return '已尝试发送系统通知；若未看到，请检查系统通知设置';
+  return '通知结果未知，可延后再提醒';
+}
+
+export async function checkReminderPermission(at: number | null) {
+  if (at === null) return;
+  const permission = await invoke<string>('reminder_permission').catch(() => { throw new Error('无法检查通知权限，请检查系统设置后重试'); });
+  if (permission !== 'Granted') throw new Error('请在系统设置中允许 InkPin 通知后重试');
+}
+
 export type PinNote = {
   revision: number;
   lifecycle: "active" | "archived" | "trash";
   placement: "center" | "desktop";
-  reminder?: { at: number; state: "pending" | "delivered" | "paused" } | null;
+  reminder?: Reminder | null;
   id: string;
   title: string;
   content: string;
@@ -43,7 +65,7 @@ export type PinNote = {
 
 export type NotesFile = {
   version: 1 | 2;
-  history?: Array<{ at: number; op: string; source?: string; note: PinNote }>;
+  history?: Array<{ at: number; op: string; source?: string; client?: string|null; note: PinNote }>;
   lastActiveNoteId: string;
   lastClosedNoteId: string;
   notes: Record<string, PinNote>;

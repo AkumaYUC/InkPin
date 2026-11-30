@@ -11,11 +11,23 @@ fn config(app: &AppHandle) -> Result<Value, String> {
     let raw = read_optional(data_file(app, "integration.json")?)?;
     match raw {
         Some(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string()),
-        None => Ok(json!({"enabled":false,"write":false,"scope":"active"})),
+        None => Ok(json!({"enabled":false,"write":false,"scope":"selected"})),
     }
 }
 
-pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value, String> {
+pub(crate) fn in_scope(settings: &Value, note: &Value) -> bool {
+    match settings["scope"].as_str() {
+        Some("all") => true,
+        Some("active") => note["lifecycle"] == "active",
+        Some("selected") if note["lifecycle"] == "active" => {
+            settings["noteIds"].as_array().is_some_and(|ids| ids.contains(&note["id"])) ||
+            settings["tags"].as_array().zip(note["tags"].as_array()).is_some_and(|(allowed, tags)| tags.iter().any(|t| allowed.contains(t)))
+        }
+        _ => false,
+    }
+}
+
+fn tool(app: &AppHandle, request: &Value, settings: &Value, live: &mut Value) -> Result<Value, String> {
     if settings["enabled"] != true {
         return Err("INTEGRATION_DISABLED: 请在 InkPin 设置中启用集成".into());
     }
@@ -24,7 +36,8 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
     let state = app.state::<NotesFileLock>();
     let guard = state.0.lock().map_err(|_| "Cannot lock notes")?;
     let file = notes::load(app)?;
-    let allowed = |n: &Value| settings["scope"] == "all" || n["lifecycle"] == "active";
+    let allowed = |n: &Value| in_scope(settings,n);
+    let client = live["lastClient"].clone();
     if name == "search_notes" {
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let results: Vec<_> = file["notes"]
@@ -74,6 +87,9 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
             return Err("READ_ONLY: 未启用写入权限".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
+        if !matches!(settings["scope"].as_str(), Some("active" | "all")) {
+            return Err("OUT_OF_SCOPE: 仅可操作已授权的便签".into());
+        }
         let placement = match args.get("placement").and_then(Value::as_str) {
             Some("desktop") => "desktop",
             Some("center") | None => "center",
@@ -126,7 +142,7 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
         }
         let created = notes::operation(
             app,
-            json!({"id": id, "op": "create", "source": "agent", "note": note_payload}),
+            json!({"id": id, "op": "create", "source": "agent", "client":client, "note": note_payload}),
         )?;
         if placement == "desktop" {
             let _ = app.emit("agent-open-note", json!({"id": id}));
@@ -149,7 +165,6 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
         if note["lifecycle"] != "active" {
             return Err("请先恢复便签".into());
         }
-        drop(guard);
         app.emit("agent-open-note", json!({"id":id}))
             .map_err(|e| e.to_string())?;
         return Ok(json!({"id":id,"requested":true}));
@@ -163,7 +178,7 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
         _ => return Err("Unknown tool".into()),
     };
     let mut mutation =
-        json!({"id":id,"op":op,"source":"agent","expectedRevision":args["expectedRevision"]});
+        json!({"id":id,"op":op,"source":"agent","client":client,"access":settings,"expectedRevision":args["expectedRevision"]});
     if op == "save" {
         let mut patch = json!({});
         if name == "append_note" {
@@ -183,6 +198,17 @@ pub fn tool(app: &AppHandle, request: &Value, settings: &Value) -> Result<Value,
             }
         }
         mutation["patch"] = patch;
+        if name == "update_note" {
+            if !args["expectedRevision"].is_u64() || args["expectedRevision"] != note["revision"] {
+                return Err("VERSION_CONFLICT: 请重新读取版本".into());
+            }
+            if mutation["patch"].as_object().is_none_or(|p| p.is_empty()) { return Err("Missing title/content".into()); }
+            if app.state::<notes::Drafts>().0.lock().map_err(|_| "Cannot lock drafts")?.contains_key(id) { return Err("EDITOR_BUSY: 有未保存草稿".into()); }
+            if !live["pending"].is_null() { return Err("REVIEW_PENDING: 已有待审核的覆盖请求".into()); }
+            mutation["reviewId"] = json!(uuid::Uuid::new_v4().to_string());
+            live["pending"] = mutation;
+            return Ok(json!({"pending":true,"message":"请在设置 → 集成中预览并确认覆盖"}));
+        }
     }
     if op == "reminder" {
         mutation["at"] = if name == "cancel_reminder" {
@@ -206,6 +232,8 @@ pub fn integration_status(app: AppHandle) -> Result<Value, String> {
         .clone();
     settings["connectionFile"] = json!(data_file(&app, "mcp-connection.json")?.to_string_lossy());
     settings["lastConnectedAt"] = live["lastConnectedAt"].clone();
+    settings["lastClient"] = live["lastClient"].clone();
+    settings["pending"] = live["pending"].clone();
     settings["listening"] = live["listening"].clone();
     Ok(settings)
 }
@@ -315,14 +343,40 @@ pub fn integration_configure(
     enabled: bool,
     write: bool,
     scope: String,
+    note_ids: Option<Vec<String>>,
+    tags: Option<Vec<String>>,
 ) -> Result<(), String> {
-    if scope != "active" && scope != "all" {
+    if !matches!(scope.as_str(), "active" | "all" | "selected") {
         return Err("Invalid scope".into());
     }
+    let state = app.state::<Integration>();
+    let mut live = state.0.lock().map_err(|_| "Cannot lock integration")?;
     atomic_write(
         data_file(&app, "integration.json")?,
-        json!({"enabled":enabled,"write":write,"scope":scope}).to_string(),
-    )
+        json!({"enabled":enabled,"write":enabled && write,"scope":scope,"noteIds":note_ids.unwrap_or_default(),"tags":tags.unwrap_or_default()}).to_string(),
+    )?;
+    live["pending"] = Value::Null;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn integration_review(app: AppHandle, review_id: String, accept: bool) -> Result<(), String> {
+    let state = app.state::<Integration>();
+    let mut live = state.0.lock().map_err(|_| "Cannot lock integration")?;
+    if live["pending"]["reviewId"] != review_id { return Err("覆盖请求已失效".into()); }
+    if accept {
+        let mutation = &live["pending"];
+        let settings = config(&app)?;
+        let lock = app.state::<NotesFileLock>();
+        let guard = lock.0.lock().map_err(|_| "Cannot lock notes")?;
+        let file = notes::load(&app)?;
+        let note = &file["notes"][mutation["id"].as_str().ok_or("Missing id")?];
+        if settings["enabled"] != true || settings["write"] != true || note.is_null() || !in_scope(&settings,note) { return Err("NOT_FOUND_OR_OUT_OF_SCOPE".into()); }
+        drop(guard);
+        notes::operation(&app, mutation.clone())?;
+    }
+    live["pending"] = Value::Null;
+    Ok(())
 }
 
 pub fn start(app: AppHandle) -> Result<(), String> {
@@ -361,12 +415,11 @@ pub fn start(app: AppHandle) -> Result<(), String> {
                 if request["token"] != token {
                     return Err("UNAUTHORIZED".into());
                 }
-                app.state::<Integration>()
-                    .0
-                    .lock()
-                    .map_err(|_| "Cannot lock integration")?["lastConnectedAt"] =
-                    json!(notes::now());
-                tool(&app, &request, &config(&app)?)
+                let state = app.state::<Integration>();
+                let mut live = state.0.lock().map_err(|_| "Cannot lock integration")?;
+                live["lastConnectedAt"] = json!(notes::now());
+                live["lastClient"] = json!(request["client"].as_str().unwrap_or("").trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>());
+                tool(&app, &request, &config(&app)?, &mut live)
             })();
             let reply = match result {
                 Ok(value) => json!({"result":value}),

@@ -29,7 +29,8 @@ try{
   note=await call('append_note',{id:note.id,content:'\n追加内容',expectedRevision:note.revision});
   assert.equal(note.content,'原始记录\n追加内容');
   await assert.rejects(call('update_note',{id:note.id,content:'过期覆盖',expectedRevision:1}),/VERSION_CONFLICT/);
-  note=await call('update_note',{id:note.id,title:'更新标题',expectedRevision:note.revision});
+  assert.equal((await call('update_note',{id:note.id,title:'更新标题',expectedRevision:note.revision})).pending,true);
+  assert.equal((await call('read_note',{id:note.id})).title,note.title);
   note=await call('set_reminder',{id:note.id,at:Date.now()+3600000,expectedRevision:note.revision});
   assert.equal(note.reminder.state,'pending');
   note=await call('archive_note',{id:note.id,expectedRevision:note.revision});assert.equal(note.reminder.state,'paused');
@@ -42,11 +43,11 @@ try{
   note=await call('set_reminder',{id:note.id,at:Date.now()+100,expectedRevision:note.revision});
   await new Promise((resolve,reject)=>{
     const watcher=watch(dirname(file),async()=>{
-      try{const f=JSON.parse(await readFile(join(dirname(file),'notes.json'),'utf8'));if(f.notes[note.id]?.reminder?.state==='delivered'){clearTimeout(timer);watcher.close();resolve();}}catch{}
+      try{const f=JSON.parse(await readFile(join(dirname(file),'notes.json'),'utf8'));if(f.notes[note.id]?.reminder?.state==='due'){clearTimeout(timer);watcher.close();resolve();}}catch{}
     });
     const timer=setTimeout(()=>{watcher.close();reject(new Error('Native reminder scheduler did not claim due reminder'));},25000);
   });
-  note=await call('read_note',{id:note.id});assert.equal(note.reminder.state,'delivered');
+  note=await call('read_note',{id:note.id});assert.equal(note.reminder.state,'due');
   note=await call('cancel_reminder',{id:note.id,expectedRevision:note.revision});
   const opened=await call('open_note',{id:note.id});assert.equal(opened.requested,true);
   console.log('PASS: live stdio MCP → native service: disabled/read-only permissions, migration backup, read/search/create/append/update, version conflict, background reminder claim/cancel, archive/trash/restore, recoverable history, explicit open request');

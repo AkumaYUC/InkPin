@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke } from '@tauri-apps/api/core';
+  import { checkReminderPermission } from '$lib/notesStore';
   import { Bell, Clock3, CalendarDays, X, ArrowRight } from 'lucide-svelte';
   import { popup, reveal } from '$lib/motion';
   import { onMount } from 'svelte';
@@ -12,8 +12,7 @@
     try{
       if(at!==null){
         if(!Number.isFinite(at)||at<=Date.now())throw new Error('请选择未来的时间');
-        const permission=await invoke<string>('reminder_permission');
-        if(permission!=='Granted')throw new Error('请在系统设置中允许 InkPin 通知');
+        await checkReminderPermission(at);
       }
       await onSet(at);onClose();
     }catch(e){error=String(e).replace(/^Error: /,'');}finally{busy=false;}

@@ -5,11 +5,13 @@
   import DraftBanner from '../components/DraftBanner.svelte';
   import { edgeTarget, edgeLayout, edgePlacement, dockedEditorBounds } from '$lib/edgeQueue';
   import { releaseCenterEditor } from '$lib/editorHandoff';
+  import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from './editorTransfer';
   import { animateWindow, prefersReducedMotion, type Curve } from '$lib/nativeMotion';
   import { showPreview } from '$lib/previewWindow';
   import { openQuickCapture } from '$lib/quickWindow';
   import { openCenter } from '$lib/centerWindow';
   import ReminderDialog from '../components/ReminderDialog.svelte';
+  import { checkReminderPermission, isDue, reminderFeedback } from '$lib/notesStore';
   import { checklistProgress, extractOpenTasks, moveCompletedToBottom } from '$lib/checklist';
   let reminderOpen = $state(false);
   import { invoke } from "@tauri-apps/api/core";
@@ -81,6 +83,16 @@
   let note = $state<PinNote>(createNote());
   const progress = $derived(checklistProgress(note.content));
   let sourceMode = $state(false);
+  const ime = compositionGuard();
+  let bookmark = $state<Bookmark>();
+  function resumeEditor() {
+    const incoming = receiveBookmark(note.id, 'desktop');
+    // A live editor still holds its caret; the collapse-time mark is only for a remount.
+    if (!incoming) { if (editorAlive) bookmark = undefined; return; }
+    bookmark = incoming;
+    sourceMode = incoming.source;
+    editorRevision++;
+  }
   let globalSettings = $state<AppSettings>({ ...defaultSettings });
   let status = $state("正在加载…");
   let ready = $state(false);
@@ -135,6 +147,7 @@
 
     initialization = loadNoteById(requestedNoteId).then(async ({ note: loaded }) => {
       note = loaded;
+      if (!loaded.window.collapsed) resumeEditor();
       editorAlive = !loaded.window.collapsed;
       status = "已就绪";
       await applyNativeWindowState(true).catch(() => { status = "窗口位置恢复失败，可继续编辑"; });
@@ -201,8 +214,9 @@
       void deleteCurrentNote(false);
     });
 
-    const visibilityPromise = listenWindowVisibility(async (visible, expiresAt) => {
+    const visibilityPromise = listenWindowVisibility(async (visible, expiresAt, layout) => {
       await initialization;
+      if (layout) await restoreGroupLayout(layout, expiresAt);
       if (visible) await showCurrentNote(expiresAt);
       else if (!(await closeCurrentNote(expiresAt))) throw new Error("保存失败，便签未隐藏");
     });
@@ -273,6 +287,7 @@
         if(ghost) await toggleGhost(false);
         await modeChange;
         if(note.window.collapsed)await changeWindowMode();
+        else resumeEditor();
         await getCurrentWindow().show();await getCurrentWindow().setFocus();
         locating=true;clearTimeout(locateTimer);locateTimer=setTimeout(()=>locating=false,2200);
       }catch(error){status=`定位失败：${error}`;}
@@ -602,7 +617,7 @@
   async function togglePin() {
     const next = !note.alwaysOnTop;
     await changeAppearance({ alwaysOnTop: next });
-    if (note.alwaysOnTop === next) status = next ? "已置顶" : "已取消置顶";
+    if (note.alwaysOnTop === next) status = next ? "窗口已置顶" : "已取消窗口置顶";
   }
 
   async function toggleGhost(next = !ghost) {
@@ -638,6 +653,7 @@
 
   async function snoozeReminder(at: number | null) {
     try {
+      await checkReminderPermission(at);
       await saveBeforeWindowAction();
       const current = (await loadNotes()).notes[note.id];
       if (!current) return;
@@ -657,10 +673,12 @@
       hoverPreview(false);
       geometryRevision += 1;
       clearTimeout(windowStateTimer);
+      ime.assertReady();
       editor?.flush();
       const wasCollapsed = Boolean(note.window.collapsed);
       if (wasCollapsed) {
         await releaseCenterEditor(note.id);
+        resumeEditor();
         const fresh = (await loadNotes()).notes[note.id];
         if (fresh && (fresh.content !== note.content || fresh.title !== note.title || fresh.revision > note.revision)) {
           const contentChanged = fresh.content !== note.content;
@@ -720,6 +738,8 @@
     let frozen = false;
     try {
       if (isDeleting || !ready || document.body.inert) return false;
+      ime.assertReady();
+      const position = !note.window.collapsed ? captureBookmark(editor?.capture()) : undefined;
       if (ghost) await toggleGhost(false);
       document.body.inert = true; frozen = true;
       await saveBeforeWindowAction();
@@ -729,8 +749,10 @@
         return false;
       }
       await getCurrentWindow().hide();
+      if (position) sendBookmark(note.id, 'center', position);
       return true;
     } catch (error) {
+      if (error instanceof CompositionPendingError) { status = error.message; return false; }
       status = error instanceof NoteConflictError ? "先处理版本冲突，便签未关闭" : "保存失败，便签未关闭，草稿已保留";
       if (!(error instanceof NoteConflictError)) saveError = errorText(error);
       return false;
@@ -794,6 +816,7 @@
 
   async function dockToEdge(side:'left'|'right', bounds?:Bounds) {
     try {
+      ime.assertReady();
       editor?.flush();
       const current=bounds??await readWindowBounds();const displays=normalizeDisplays(await availableMonitors(),isMacPlatform());
       const display=displayFor(current,displays);if(!display)throw new Error('无法读取显示器工作区');
@@ -812,7 +835,7 @@
         await layoutEdges();
       }
       status=`已收纳到${side==='left'?'左':'右'}侧 · 向内拖动可移出`;
-    }catch(error){status=`贴边失败：${String(error)}`;}
+    }catch(error){status=`贴边失败：${errorText(error)}`;}
   }
 
   async function startResize(event: PointerEvent, direction: Parameters<Window["startResizeDragging"]>[0]) {
@@ -832,6 +855,8 @@
   }
 
   function toggleSource() {
+    try { ime.assertReady(); } catch (error) { status = errorText(error); return; }
+    bookmark = undefined;
     editor?.flush();
     sourceMode = !sourceMode;
   }
@@ -962,6 +987,24 @@
     await getCurrentWindow().setAlwaysOnTop(note.alwaysOnTop);
   }
 
+  async function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
+    await modeChange;
+    const current = () => ready && !isDeleting && !dragging && !transitioning && !document.body.inert && Date.now() < expiresAt;
+    if (!current()) throw new Error('窗口忙，请重试');
+    if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) {
+      // Use the normal editor handoff before switching between editor and capsule.
+      modeChange = changeWindowMode().finally(() => { modeChange = undefined; });
+      await modeChange;
+      if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) throw new Error('窗口模式未切换');
+    }
+    if (!current()) throw new Error('窗口状态已改变，请重试');
+    clearTimeout(windowStateTimer);
+    geometryRevision++;
+    note = { ...note, window: layout };
+    await applyNativeWindowState(true);
+    await saveNoteNow(note, 'window');
+  }
+
   function toggleCollapsed() {
     if (!ready || isDeleting || transitioning || document.body.inert) return;
     modeChange = changeWindowMode().finally(() => { modeChange = undefined; });
@@ -978,6 +1021,8 @@
   }
 
   async function changeWindowMode(dockEdge?: Edge) {
+    try { ime.assertReady(); } catch (error) { status = errorText(error); return; }
+    const departing = !note.window.collapsed ? captureBookmark(editor?.capture()) : undefined;
     transitioning = true;
     // The capsule/tab unmounts without a pointerleave; dismiss its hover preview explicitly.
     hoverPreview(false);
@@ -1000,9 +1045,13 @@
         // Persist the live editor before shrinking; a failed write keeps it open.
         note = { ...note, window: saved };
         await saveNoteNow(note, "all");
+        ime.assertReady();
+        bookmark = departing;
+        sendBookmark(note.id, 'center', bookmark);
       } else {
         // The center may be editing this note; take the editor back with its latest text.
         await releaseCenterEditor(note.id);
+        resumeEditor();
         const fresh = (await loadNotes()).notes[note.id];
         if (fresh && (fresh.content !== note.content || fresh.title !== note.title || fresh.revision > note.revision)) {
           const contentChanged = fresh.content !== note.content;
@@ -1037,6 +1086,7 @@
       await saveNoteNow(note, "window");
     } catch (error) {
       freeze = undefined; opening = false;
+      if (!previous.collapsed) sendBookmark(note.id, 'center');
       note = { ...note, window: previous };
       if (current && moved) await setWindowBounds(current, Boolean(previous.collapsed)).catch(() => undefined);
       // Replace any failed compact-state save with the rolled-back state for the next retry.
@@ -1139,20 +1189,22 @@
   }
   async function lifecycle(id:string, op:string) {
     try {
+      if (id === note.id) ime.assertReady();
       if(id === note.id) await saveBeforeWindowAction();
       else { const win = await findNoteWindow(id); if(win) await requestWindowVisibility(win.label,false); }
       const target = (await loadNotes()).notes[id];
       if(op === 'purge' && !window.confirm('永久删除后无法恢复，确定删除？')) return;
+      if (op === 'center' && id === note.id && !note.window.collapsed) sendBookmark(id, 'center', captureBookmark(editor?.capture()));
       await noteOperation(target,op);
       if(op === 'center' || op === 'archive' || op === 'trash') {
         await openCenter();
         if(id === note.id) { isDeleting = true; await getCurrentWindow().destroy().catch(()=>{}); }
       }
-    } catch(error) { status = String(error); }
+    } catch(error) { status = errorText(error); }
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} onpointerenter={() => (pointerInside = true)} onpointerleave={() => (pointerInside = false)} />
+<svelte:window onfocusin={rememberEditorFocus} oncompositionstart={ime.start} oncompositionend={ime.end} onkeydown={handleKeydown} onpointerenter={() => (pointerInside = true)} onpointerleave={() => (pointerInside = false)} />
 
 <svelte:head>
   <meta name="description" content="InkPin Markdown sticky note" />
@@ -1173,7 +1225,7 @@
   {edgeHint}
   {edgeOverflow}
   taskProgress={progress}
-  reminderDue={note.reminder?.state === 'delivered'}
+  reminderDue={isDue(note.reminder)}
   {locating}
   onDock={side=>void dockToEdge(side)}
   onGhost={!note.window.collapsed ? () => void toggleGhost() : undefined}
@@ -1209,9 +1261,10 @@
 >
   {#if ready && editorAlive}
     {#if !note.window.collapsed}<DraftBanner compact {conflict} error={saveError} busy={resolving} onKeepMine={() => void keepMine()} onTakeTheirs={() => void takeTheirs()} onRetry={() => void retrySave()} />{/if}
-    {#if note.reminder?.state === 'delivered'}
+    {#if isDue(note.reminder)}
       <div class="reminder-due-bar" role="status">
         <button class="due-label" onclick={() => (reminderOpen = true)}>提醒到期 · {shortTime(note.reminder.at)}</button>
+        {#if note.reminder.notification?.state === 'failed'}<span title={reminderFeedback(note.reminder)}>通知失败，请检查系统通知设置</span>{/if}
         <div class="due-actions">
           <button onclick={() => void snoozeReminder(Date.now() + 10 * 60000)}>+10分</button>
           <button onclick={() => void snoozeReminder(Date.now() + 3600000)}>+1时</button>
@@ -1223,11 +1276,13 @@
       <button class="reminder-tag" onclick={()=>reminderOpen=true}>{shortTime(note.reminder.at)}</button>
     {/if}
     {#key `${note.id}-${editorRevision}`}
+      <div style="display: contents" use:restoreBookmark={{ mark: bookmark, done: () => (bookmark = undefined) }}>
       {#if sourceMode}
         <SourceEditor bind:this={sourceEditor} value={note.content} onChange={updateContent} />
       {:else}
-        <MilkdownEditor bind:this={editor} value={note.content} onChange={updateContent} onEdit={()=>markEdited(note.id)} onSettled={()=>markSettled(note.id)} onReminder={()=>reminderOpen=true} onArchive={()=>lifecycle(note.id,'archive')}/>
+        <MilkdownEditor bind:this={editor} initialPosition={richPosition(bookmark)} value={note.content} onChange={updateContent} onEdit={()=>markEdited(note.id)} onSettled={()=>markSettled(note.id)} onReminder={()=>reminderOpen=true} onArchive={()=>lifecycle(note.id,'archive')}/>
       {/if}
+      </div>
     {/key}
   {/if}
 </WindowChrome>

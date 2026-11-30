@@ -38,6 +38,8 @@ def run(n,k,out):
         subprocess.run(['open','-n','--env',f'HOME={home}','--env',f'PINNOTE_TEST_DATA_DIR={data}',
                         '--env','PINNOTE_PERF=1','--env','PINNOTE_PERF_SCENARIO=1',bundle],check=True)
         samples=[]; pid=None; seen={}; start=time.monotonic(); marks=[]; sampled=False
+        targets=[f'native{i:04d}' for i in range(k)]
+        missing={wave: targets for wave in (1, 2)}
         try:
             while time.monotonic()-start<180:
                 rows=[row.split(None,2) for row in subprocess.check_output(['ps','ax','-o','pid=,rss=,comm='],text=True).splitlines()]
@@ -51,7 +53,9 @@ def run(n,k,out):
                         sampled=True
                         subprocess.run(['sample',str(app),'1','-file',str(out.with_suffix('.sample.txt'))],check=False)
                     for wave in [1,2]:
-                        if wave not in seen and all(f'BENCH-native{i:04d}-{wave}' in notes.get(f'native{i:04d}',{}).get('content','') for i in range(k)):
+                        if notes:
+                            missing[wave]=[id for id in targets if f'BENCH-{id}-{wave}' not in notes.get(id,{}).get('content','')]
+                        if wave not in seen and not missing[wave]:
                             seen[wave]=round(time.time()*1000)
                     if 'done' in names or any(s.startswith('error:') for s in names): break
                 time.sleep(.45)
@@ -60,12 +64,17 @@ def run(n,k,out):
                 subprocess.run(['kill','-TERM',str(pid)],stderr=subprocess.DEVNULL)
         names=[m['name'] for m in marks]; errors=[s for s in names if s.startswith('error:')]
         if 'done' not in names: errors.append('scenario incomplete')
-        if len(seen)!=2: errors.append('autosave missing')
+        for wave in (1, 2):
+            untyped=[id for id in targets if f'typed:{wave}:{id}' not in names]
+            if untyped: errors.append(f'wave {wave} input unconfirmed: '+','.join(untyped))
+            if missing[wave]: errors.append(f'wave {wave} disk markers missing: '+','.join(missing[wave]))
+        max_gap=max((b[0]-a[0] for a,b in zip(samples,samples[1:])),default=0)
+        if max_gap>15000: errors.append('observer interrupted (>15 s between samples)')
         if not any(len(row)>1 for t,row in samples): errors.append('no attributed WebKit RSS')
         for key,budget in [('quick',150),('switch',250),('search',250)]:
             values=[int(s.split(':')[-1]) for s in names if s.startswith('ms:'+key+':')]
             if len(values)!=5 or max(values)>budget: errors.append(key+' budget/sample count')
-        result=dict(notes=n,editors=k,pid=pid,marks=marks,allPersistedAt=seen,rssKiBSamples=samples,errors=errors)
+        result=dict(notes=n,editors=k,pid=pid,marks=marks,allPersistedAt=seen,maxObserverGapMs=max_gap,rssKiBSamples=samples,errors=errors)
         out.write_text(json.dumps(result,separators=(',',':'))+'\n'); print(out.name,errors,flush=True)
         return not errors
 

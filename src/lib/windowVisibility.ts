@@ -1,12 +1,13 @@
 import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { NoteWindowState } from './notesStore';
 
 const REQUEST_EVENT = "window-visibility-request";
 const ACK_EVENT = "window-visibility-complete";
-type VisibilityRequest = { requestId: string; visible: boolean; expiresAt: number };
+type VisibilityRequest = { requestId: string; visible: boolean; expiresAt: number; layout?: NoteWindowState };
 type VisibilityAck = { requestId: string; success: boolean; message?: string };
 
-export async function requestWindowVisibility(label: string, visible: boolean): Promise<void> {
+export async function requestWindowVisibility(label: string, visible: boolean, layout?: NoteWindowState): Promise<void> {
   const requestId = crypto.randomUUID();
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
@@ -16,7 +17,7 @@ export async function requestWindowVisibility(label: string, visible: boolean): 
     if (payload.success) resolve();
     else reject(new Error(payload.message || "窗口显示状态切换失败"));
   });
-  const request: VisibilityRequest = { requestId, visible, expiresAt: Date.now() + 5000 };
+  const request: VisibilityRequest = { requestId, visible, expiresAt: Date.now() + 5000, layout };
   const timeout = setTimeout(() => reject(new Error("窗口响应超时，请重试")), 5000);
   let retry: ReturnType<typeof setTimeout>;
   function send() {
@@ -34,7 +35,7 @@ export async function requestWindowVisibility(label: string, visible: boolean): 
   }
 }
 
-export async function listenWindowVisibility(handler: (visible: boolean, expiresAt: number) => Promise<void>): Promise<UnlistenFn> {
+export async function listenWindowVisibility(handler: (visible: boolean, expiresAt: number, layout?: NoteWindowState) => Promise<void>): Promise<UnlistenFn> {
   let pending = Promise.resolve();
   let disposed = false;
   const results = new Map<string, Promise<VisibilityAck>>();
@@ -45,7 +46,7 @@ export async function listenWindowVisibility(handler: (visible: boolean, expires
       result = pending.then(async (): Promise<VisibilityAck> => {
         try {
           if (Date.now() >= payload.expiresAt) throw new Error("窗口请求已超时，请重试");
-          await handler(payload.visible, payload.expiresAt);
+          await handler(payload.visible, payload.expiresAt, payload.layout);
           return { requestId: payload.requestId, success: true };
         } catch (error) {
           return { requestId: payload.requestId, success: false,

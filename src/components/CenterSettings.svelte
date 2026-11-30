@@ -147,7 +147,7 @@
     ['关闭当前 Tab（中心）', `${mod}W`],
     ['切换第 1–9 个 Tab', `${mod}1–9`],
     ['导出 Markdown', `${mod}S`],
-    ['切换置顶', `${mod}T`],
+    ['切换窗口置顶', `${mod}T`],
     ['穿透参考模式（桌面便签）', `${mod}⇧G`],
     ['切换源码模式', `${mod}/`],
     ['打开设置', `${mod},`],
@@ -340,7 +340,7 @@
           <input type="range" min="0.72" max="1" step="0.01" value={settings.defaultNote.opacity}
             oninput={e => opacityPreview = Number(e.currentTarget.value)}
             onchange={e => { opacityPreview = undefined; patch('defaultNote', { ...settings!.defaultNote, opacity: Number(e.currentTarget.value) }); }} /></label>
-        <label class="row"><div><b>默认置顶</b></div>
+        <label class="row"><div><b>默认窗口置顶</b></div>
           <input type="checkbox" role="switch" checked={settings.defaultNote.alwaysOnTop} onchange={e => patch('defaultNote', { ...settings!.defaultNote, alwaysOnTop: e.currentTarget.checked })} /></label>
       {:else if category === 'shortcuts'}
         <h2>快捷键</h2>
