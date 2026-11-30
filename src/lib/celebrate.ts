@@ -109,8 +109,8 @@ export function centerOf(el: Element) {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-/** Ticking a to-do: a subtle ring pops from the checkbox and a pen stroke draws across
- * the first line of text. Drawn as a fixed overlay (cleared immediately on scroll) so
+/** Ticking a to-do: a subtle ring pops from the checkbox, a small pixel firework bursts from it
+ * (when 像素粒子 is on) and a pen stroke draws across the first line of text. Drawn as a fixed overlay (cleared immediately on scroll) so
  * ProseMirror never sees extra nodes or classes. */
 export function tick(li: HTMLElement, color: string) {
   if (motionReduced()) return;
@@ -130,6 +130,7 @@ export function tick(li: HTMLElement, color: string) {
   overlays.push(ring);
   ring.animate([{ transform: 'scale(.65)', opacity: 0.85 }, { transform: 'scale(1.85)', opacity: 0 }],
     { duration: 380, easing: 'cubic-bezier(.2,.85,.25,1)' }).onfinish = () => ring.remove();
+  confetti(box.x, box.y, { count: 14, colors: [color, '#f5c542', '#ff7a6b', '#4cc9f0'], power: 3.6, gravity: 0.12, spread: Math.PI, duration: 620, size: 3, pixel: true });
 
   const text = document.createRange();
   text.selectNodeContents(li);

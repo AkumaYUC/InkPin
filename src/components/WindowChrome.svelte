@@ -56,7 +56,7 @@
     onReminder?: () => void;
     onMoveCompletedBottom?: () => void;
     onRolloverTasks?: () => void;
-    onClearCompleted?: () => void;
+    onCompleteAll?: () => void;
     onDock?: (side:'left'|'right')=>void;
     onGhost?: () => void;
     locating?: boolean;
@@ -66,7 +66,7 @@
   };
   let { disabled = false, revealed = false, glass = false, faded = false, ghost = false, collapsed = false, dockedSide, freeze, opening = false, transitioning = false, title, displayHeading, status, sourceMode, settings,
     onTitleChange, onOpacityChange, onTogglePin, onToggleSource, onOpenNotes, onOpenTemplates, onCopy, onExport, onPickColor,
-    onDelete, onQuit, onToggleCollapsed = () => {}, onNewNote, onArchive, onReturn, onHover, onReminder, onMoveCompletedBottom, onRolloverTasks, onClearCompleted, onDock, onGhost, locating=false, edgeHint = '', edgeOverflow = 0, taskProgress, reminderDue = false, onStartDrag, onStartResize, children }: Props = $props();
+    onDelete, onQuit, onToggleCollapsed = () => {}, onNewNote, onArchive, onReturn, onHover, onReminder, onMoveCompletedBottom, onRolloverTasks, onCompleteAll, onDock, onGhost, locating=false, edgeHint = '', edgeOverflow = 0, taskProgress, reminderDue = false, onStartDrag, onStartResize, children }: Props = $props();
   let visibleStatus = $state(false);
   const statusIsError = $derived(/失败|错误|无法|不能/.test(status));
   const tab = $derived(collapsed && Boolean(dockedSide));
@@ -231,7 +231,7 @@
         </button>
         {#if !collapsed}
           <Toolbar {sourceMode} opacity={settings.opacity} {onOpacityChange} {onToggleSource} {onOpenNotes}
-            {onOpenTemplates} {onCopy} {onExport} {onDelete} {onQuit} {onNewNote} {onArchive} {onReturn} {onReminder} {onMoveCompletedBottom} {onRolloverTasks} {onClearCompleted} {onDock} {onGhost} />
+            {onOpenTemplates} {onCopy} {onExport} {onDelete} {onQuit} {onNewNote} {onArchive} {onReturn} {onReminder} {onMoveCompletedBottom} {onRolloverTasks} {onCompleteAll} {onDock} {onGhost} />
         {/if}
       </div>
     </header>

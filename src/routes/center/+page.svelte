@@ -260,11 +260,10 @@
       if (next !== draft.content) {
         update({ content: next });
         status = '已完成项已移至底部';
-      }
+      } else status = '已完成项已在底部';
       return;
     }
-    editor?.moveCompletedBottom();
-    status = '已完成项已移至底部 · 可撤销';
+    status = editor?.moveCompletedBottom() ? '已完成项已沉底 · 可撤销' : '已完成项已在底部';
   }
   async function rolloverOpenTasks() {
     if (!draft) return;
@@ -856,6 +855,17 @@
   $effect(() => { if (narrow) sidebar = false; });
   let tabStrip = $state<HTMLDivElement>();
   let tabsOverflow = $state(false);
+  let showTabs = $state(true);
+  // Without the tab bar the center keeps only the open note; the list does the switching.
+  $effect(() => { if (!showTabs && tabs.length > 1) tabs = selected ? [selected] : []; });
+  // Keep the current tab in view when it is opened from the list, a shortcut or a drop.
+  $effect(() => {
+    void selected; void tabs.length;
+    const strip = tabStrip;
+    if (!strip) return;
+    const frame = requestAnimationFrame(() => strip.querySelector('.tab.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    return () => cancelAnimationFrame(frame);
+  });
   $effect(() => {
     void tabs.length;
     if (!tabStrip) return;
@@ -868,7 +878,7 @@
   onMount(() => {
     const setup = (async () => {
       await refresh();
-      appSettings = await loadSettings(); trashDays = appSettings.trashDays; privacyMode = appSettings.behavior.hideFromCapture;
+      appSettings = await loadSettings(); trashDays = appSettings.trashDays; privacyMode = appSettings.behavior.hideFromCapture; showTabs = appSettings.behavior.showTabs;
       void invoke('set_capture_protection', { enabled: appSettings.behavior.hideFromCapture }).catch(() => undefined);
       void invoke<string[]>('list_ghost_notes').then(ids => { ghostIds = new Set(ids); }).catch(() => undefined);
       const registered = await registerGlobalShortcuts(appSettings.shortcuts, { toggleWindow: toggleDesktop, newNote: () => void run(() => create()), quickCapture: () => void openQuickCapture() });
@@ -995,7 +1005,7 @@
     const settingsChanged = listen<AppSettings>('settings-changed', async ({ payload }) => {
       const before = JSON.stringify(appSettings.shortcuts);
       if (payload.behavior?.hideFromCapture !== appSettings.behavior.hideFromCapture) void invoke('set_capture_protection', { enabled: payload.behavior.hideFromCapture }).catch(() => undefined);
-      appSettings = payload; trashDays = payload.trashDays; privacyMode = payload.behavior.hideFromCapture;
+      appSettings = payload; trashDays = payload.trashDays; privacyMode = payload.behavior.hideFromCapture; showTabs = payload.behavior.showTabs;
       if (JSON.stringify(payload.shortcuts) === before) return;
       const registered = await registerGlobalShortcuts(payload.shortcuts, { toggleWindow: toggleDesktop, newNote: () => void run(() => create()), quickCapture: () => void openQuickCapture() });
       shortcutStatus = registered.ok || registered.cancelled ? '' : `全局快捷键注册失败（可能被其他应用占用）：${registered.message}`;
@@ -1170,7 +1180,7 @@
     <header class="tabs" data-tauri-drag-region>
       <button class="list-toggle" aria-label={sidebar ? '隐藏列表' : '显示列表'} title={sidebar ? '隐藏列表' : '显示列表'} onclick={() => (sidebar = !sidebar)}><PanelLeft size={16} /></button>
       <div class="tab-strip" bind:this={tabStrip} data-tauri-drag-region onwheel={scrollTabStrip} use:sortable={{ axis: 'x', onDrop: dropTab }}>
-        {#each tabs as id (id)}
+        {#each showTabs ? tabs : [] as id (id)}
           {@const tabNote = notes.find(n => n.id === id)}
           {@const tabLabel = tabNote ? displayTitle(tabNote.title, tabNote.content) : '未命名便签'}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1184,7 +1194,7 @@
           </div>
         {/each}
       </div>
-      {#if tabsOverflow}
+      {#if tabsOverflow && showTabs}
         <div class="overflow-wrap">
           <button bind:this={overflowTrigger} class="overflow-btn" aria-label="更多工作便签" title="全部打开的标签页" aria-expanded={tabsOverflowOpen} onclick={() => (tabsOverflowOpen = !tabsOverflowOpen)}>
             <ChevronDown size={14} />
@@ -1244,7 +1254,7 @@
                   <button role="menuitem" onclick={() => { menu = false; void exportCurrent(); }}><Download size={14} />导出 Markdown</button>
                   {#if editable && progress.done > 0 && progress.done < progress.total}<button role="menuitem" onclick={() => { moveCompletedBottomAction(); menu = false; }}><ArrowDownToLine size={14} />已完成项沉底</button>{/if}
                   {#if progress.total - progress.done > 0}<button role="menuitem" onclick={() => { menu = false; void run(rolloverOpenTasks); }}><CornerDownRight size={14} />未完成项转到新便签</button>{/if}
-                  {#if editable && !sourceMode && progress.done}<button role="menuitem" onclick={() => { editor?.clearCompleted(); menu = false; }}><CheckCheck size={14} />移除已完成项（可撤销）</button>{/if}
+                  {#if editable && !sourceMode && progress.done < progress.total}<button role="menuitem" onclick={() => { editor?.completeAll(); menu = false; }}><CheckCheck size={14} />全部标为完成（可撤销）</button>{/if}
                   <hr aria-hidden="true" />
                   {#if draft.placement === 'desktop'}<button role="menuitem" onclick={() => run(recall)}><MonitorDown size={14} />收回中心</button>{/if}
                   <button role="menuitem" onclick={() => run(() => operation('archive'))}><Archive size={14} />归档</button>
@@ -1547,7 +1557,7 @@
 
   .tab-strip { display: flex; align-items: center; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: 1; gap: 2px; }
   .tab-strip::-webkit-scrollbar { display: none; }
-  .tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; min-width: 72px; max-width: 200px; height: 28px; padding: 0 3px 0 10px; border-radius: var(--px-radius); color: var(--muted); transition: background var(--motion-fast), color var(--motion-fast), box-shadow var(--motion-fast); }
+  .tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; min-width: 112px; max-width: 200px; height: 28px; padding: 0 3px 0 10px; border-radius: var(--px-radius); color: var(--muted); transition: background var(--motion-fast), color var(--motion-fast), box-shadow var(--motion-fast); }
   .tab:hover { background: var(--hover); }
   .tab.current { background: var(--px-selected); color: var(--text-strong); box-shadow: var(--px-selected-edge); font-weight: 600; }
   .tab.inactive { opacity: .72; font-style: italic; }
@@ -1584,8 +1594,8 @@
   .danger { color: var(--danger); }
 
   .title-row { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; max-width: 866px; margin: 0 auto; padding: 18px 30px 6px 14px; }
-  .title-row input { flex: 1; min-width: 0; font-size: 18px; font-weight: 650; background: transparent; color: var(--pin-heading); }
-  .title-row input::placeholder { color: var(--pin-muted); font-weight: 500; opacity: .75; }
+  .title-row > input { flex: 1; min-width: 0; font-size: 18px; font-weight: 650; background: transparent; color: var(--pin-heading); }
+  .title-row > input::placeholder { color: var(--pin-muted); font-weight: 500; opacity: .75; }
   .time { font-size: 11px; color: var(--pin-accent); background: var(--pin-active); }
   .star { width: 28px; height: 28px; padding: 0; border-radius: 50%; color: var(--pin-muted); transition: background var(--motion-fast), color var(--motion-fast), transform 240ms var(--ease-spring); }
   .star:hover { color: var(--pin-text); }
@@ -1660,7 +1670,7 @@
   main.narrow.drawer aside { transform: none; box-shadow: 8px 0 28px #0000002a; }
   main.narrow .side-inner { width: 100%; }
   main.narrow .title-row { padding: 12px 14px; }
-  main.narrow .tab { min-width: 84px; }
+  main.narrow .tab { min-width: 96px; }
   main.narrow .desktop { padding: 6px; }
   @media (max-width: 700px) { .title-row { padding: 12px; } .desktop { font-size: 11px; } }
 

@@ -308,7 +308,7 @@
             <input type="checkbox" role="switch" checked={settings.appearance.paperGrid} onchange={e => patchAppearance({ paperGrid: e.currentTarget.checked })} />
           </span>
         </label>
-        <label class="row"><div><b>像素粒子</b><small>完成清单、收藏便签或连续记录满 7 天、30 天时播放</small></div>
+        <label class="row"><div><b>像素粒子</b><small>每完成一个待办放一次小烟花；完成整张清单、收藏便签或连续记录满 7 天、30 天时播放彩带</small></div>
           <input type="checkbox" role="switch" checked={settings.appearance.celebrate} onchange={e => patchAppearance({ celebrate: e.currentTarget.checked })} /></label>
         <label class="row"><div><b>减少动态效果</b><small>停用滑动、缩放和淡入淡出</small></div>
           <input type="checkbox" role="switch" checked={settings.appearance.reduceMotion} onchange={e => patchAppearance({ reduceMotion: e.currentTarget.checked })} /></label>
@@ -326,6 +326,8 @@
           <input type="checkbox" role="switch" checked={settings.behavior.hideFromCapture} onchange={e => patch('behavior', { ...settings!.behavior, hideFromCapture: e.currentTarget.checked })} /></label>
         <label class="row"><div><b>恢复上次打开的标签页</b><small>重新打开中心时恢复所选便签</small></div>
           <input type="checkbox" role="switch" checked={settings.behavior.restoreSession} onchange={e => patch('behavior', { ...settings!.behavior, restoreSession: e.currentTarget.checked })} /></label>
+        <label class="row"><div><b>显示标签栏</b><small>关闭后中心只保留当前便签，用左侧列表切换</small></div>
+          <input type="checkbox" role="switch" checked={settings.behavior.showTabs} onchange={e => patch('behavior', { ...settings!.behavior, showTabs: e.currentTarget.checked })} /></label>
         <h3>新便签默认值</h3>
         <div class="row"><div><b>颜色</b></div>
           <div class="swatches" role="radiogroup" aria-label="默认颜色">

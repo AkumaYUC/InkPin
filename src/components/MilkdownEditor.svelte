@@ -9,6 +9,7 @@
   import FindBar from "./FindBar.svelte";
   import { ListTodo, Plus, Bell, CheckCheck, X, Copy, Check, Archive, ArrowDownToLine, Heading2, Quote, Code2, Minus, ImagePlus } from 'lucide-svelte';
   import { checklistProgress } from '$lib/checklist';
+  import { sinkCompleted } from '$lib/sinkCompleted';
   import { perfCount, perfTime } from '$lib/perf';
   import { tintedConfetti, tick } from '$lib/celebrate';
   import { motionReduced, popup, reveal } from '$lib/motion';
@@ -167,44 +168,26 @@
     const selection=editorInstance.action((ctx:any)=>ctx.get(editorViewCtxRef).state.selection);
     return {from:selection.from,to:selection.to,scroll:root?.scrollTop??0};
   }
-  export function clearCompleted() {
+  /** Ticks every open to-do in one undoable step; nothing is deleted. */
+  export function completeAll() {
     if(!editorInstance || disposed || readonly) return;
     editorInstance.action((ctx:any)=>{
-      const view=ctx.get(editorViewCtxRef); const ranges:Array<{from:number;to:number}>=[];
-      view.state.doc.descendants((node:any,pos:number)=>{if(node.type.name==='list_item'&&node.attrs.checked===true){ranges.push({from:pos,to:pos+node.nodeSize});return false;}});
-      let tr=view.state.tr; for(const range of ranges.reverse())tr=tr.delete(range.from,range.to);
-      if(tr.docChanged)view.dispatch(tr); // One transaction, native editor undo restores it.
+      const view=ctx.get(editorViewCtxRef); let tr=view.state.tr; let last=-1;
+      view.state.doc.descendants((node:any,pos:number)=>{if(node.type.name==='list_item'&&node.attrs.checked===false){tr=tr.setNodeMarkup(pos,undefined,{...node.attrs,checked:true});last=pos;}});
+      if(!tr.docChanged)return;
+      view.dispatch(tr);
+      celebrateTick(view,last);
     });
   }
-  export function moveCompletedBottom() {
-    if (!editorInstance || disposed || readonly) return;
-    editorInstance.action((ctx: any) => {
+  /** Sinks done to-dos below open ones in one undoable step. Returns whether anything moved. */
+  export function moveCompletedBottom(): boolean {
+    if (!editorInstance || disposed || readonly) return false;
+    return editorInstance.action((ctx: any) => {
       const view = ctx.get(editorViewCtxRef);
-      const replacements: Array<{ pos: number; node: any }> = [];
-      view.state.doc.descendants((node: any, pos: number) => {
-        if (node.type.name !== 'bullet_list' && node.type.name !== 'ordered_list') return;
-        const children: any[] = [];
-        let hasOpen = false, hasDone = false, outOfOrder = false;
-        node.forEach((child: any) => {
-          const isTask = child.type.name === 'list_item' && child.attrs.checked != null;
-          if (isTask) {
-            if (child.attrs.checked) hasDone = true;
-            else { if (hasDone) outOfOrder = true; hasOpen = true; }
-          }
-          children.push(child);
-        });
-        if (!hasOpen || !hasDone || !outOfOrder) return false;
-        const open = children.filter(c => !(c.type.name === 'list_item' && c.attrs.checked === true));
-        const done = children.filter(c => c.type.name === 'list_item' && c.attrs.checked === true);
-        replacements.push({ pos, node: node.type.create(node.attrs, [...open, ...done], node.marks) });
-        return false;
-      });
-      if (!replacements.length) return;
-      let tr = view.state.tr;
-      for (const r of replacements.reverse()) {
-        tr = tr.replaceWith(r.pos, r.pos + r.node.nodeSize, r.node);
-      }
-      if (tr.docChanged) view.dispatch(tr);
+      const change = sinkCompleted(view.state.doc);
+      if (!change) return false;
+      view.dispatch(view.state.tr.replaceWith(change.from, change.to, change.nodes));
+      return true;
     });
   }
   /** After a to-do is ticked: a pop and a pen stroke; tinted confetti once when the checklist finishes. */
@@ -241,9 +224,12 @@
     const text=taskInput.trim();if(!text||!editorInstance||readonly||composingTask)return;
     editorInstance.action((ctx:any)=>{
       const view=ctx.get(editorViewCtxRef);const schema=view.state.schema;
-      const item=schema.nodes.list_item.create({checked:false},schema.nodes.paragraph.create(null,schema.text(text)));
-      const list=schema.nodes.bullet_list.create(null,item);
-      view.dispatch(view.state.tr.insert(view.state.doc.content.size,list).scrollIntoView());
+      const doc=view.state.doc,last=doc.lastChild;
+      // Join a checklist that ends the note, so the to-dos stay one list (and as tight as it was).
+      const joins=last?.type.name==='bullet_list'&&last.lastChild?.attrs.checked!=null;
+      const item=schema.nodes.list_item.create({...(joins?last.lastChild.attrs:{}),checked:false},schema.nodes.paragraph.create(null,schema.text(text)));
+      const tr=joins?view.state.tr.insert(doc.content.size-1,item):view.state.tr.insert(doc.content.size,schema.nodes.bullet_list.create(null,item));
+      view.dispatch(tr.scrollIntoView());
     });
     taskInput='';taskField?.focus();
   }
@@ -256,6 +242,16 @@
       const { state } = view;
       const { schema, selection } = state;
       const para = schema.nodes.paragraph;
+      const from = selection.$from;
+      // Inside a checklist, a new to-do joins it right after the current item.
+      if (kind === 'task' && from.depth >= 2 && from.node(1).type.name === 'bullet_list' && from.node(2).attrs.checked != null) {
+        const at = from.after(2);
+        let tr = state.tr.insert(at, schema.nodes.list_item.create({ ...from.node(2).attrs, checked: false }, para.create()));
+        if (textSelectionRef) tr = tr.setSelection(textSelectionRef.near(tr.doc.resolve(at + 2)));
+        view.dispatch(tr.scrollIntoView());
+        view.focus();
+        return;
+      }
       let block: any;
       let cursorOffset = 1;
       if (kind === 'task') {
@@ -272,7 +268,6 @@
       } else if (kind === 'hr') {
         block = schema.nodes.hr.create();
       }
-      const from = selection.$from;
       const atEmptyRootPara = from.depth === 1 && from.parent.type === para && from.parent.content.size === 0;
       let tr = state.tr;
       let insertPos: number;
@@ -462,12 +457,20 @@
     }
   }
 
+  // Milkdown keeps a parsed list's `spread` as the string "true"/"false", which the Markdown
+  // serializer ignores, so every edited list was saved loose (a blank line between items).
+  function joinParsedSpread(left: any, right: any, parent: any) {
+    if (typeof parent.spread !== 'string') return;
+    if (left.type === 'paragraph' && right.type === 'paragraph') return;
+    return parent.spread === 'true' ? 1 : 0;
+  }
+
   async function setup() {
     if (!browser || !root) return;
 
     try {
       const [
-        { Editor, rootCtx, defaultValueCtx, editorViewCtx, serializerCtx, editorViewOptionsCtx },
+        { Editor, rootCtx, defaultValueCtx, editorViewCtx, serializerCtx, editorViewOptionsCtx, remarkStringifyOptionsCtx },
         { commonmark },
         { gfm },
         { $prose: prosePlugin },
@@ -493,6 +496,7 @@
           ctx.set(rootCtx, root);
           ctx.set(defaultValueCtx, value);
           ctx.update(editorViewOptionsCtx, (options:any)=>({...options,editable:()=>!readonly}));
+          ctx.update(remarkStringifyOptionsCtx, (options:any)=>({...options,bullet:'-',join:[...(options.join??[]),joinParsedSpread]}));
         })
         .use(commonmark)
         .use(gfm)
@@ -582,7 +586,7 @@
         {#if !readonly}<button class="add-task" onclick={()=>{showTaskInput=!showTaskInput; if(showTaskInput) requestAnimationFrame(()=>taskField?.focus());}} aria-expanded={showTaskInput}>{#if showTaskInput}<X size={13}/>取消添加{:else}<Plus size={13}/>添加待办{/if}</button>{/if}
         {#if progress.total && onReminder}<button aria-label="提醒这张待办便签" title="为这张便签设置提醒" onclick={onReminder}><Bell size={13}/></button>{/if}
         {#if progress.done > 0 && progress.done < progress.total && !readonly}<button title="已完成项沉底 · 可撤销" aria-label="已完成项沉底" onclick={moveCompletedBottom}><ArrowDownToLine size={13}/></button>{/if}
-        {#if progress.done && !readonly}<button title="移除已完成项 · 可撤销" aria-label="移除已完成待办" onclick={clearCompleted}><CheckCheck size={13}/></button>{/if}
+        {#if progress.done < progress.total && !readonly}<button title="全部标为完成 · 可撤销" aria-label="全部标为完成" onclick={completeAll}><CheckCheck size={13}/></button>{/if}
       </div>
       {#if progress.total}
         <div class="task-bar" aria-hidden="true">

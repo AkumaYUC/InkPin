@@ -867,11 +867,10 @@
       if (next !== note.content) {
         updateContent(next);
         status = "已完成项已移至底部";
-      }
+      } else status = "已完成项已在底部";
       return;
     }
-    editor?.moveCompletedBottom();
-    status = "已完成项已移至底部 · 可撤销";
+    status = editor?.moveCompletedBottom() ? "已完成项已沉底 · 可撤销" : "已完成项已在底部";
   }
 
   async function rolloverOpenTasks() {
@@ -1235,7 +1234,7 @@
   onReminder={() => reminderOpen=true}
   onMoveCompletedBottom={progress.done > 0 && progress.done < progress.total ? handleMoveCompletedBottom : undefined}
   onRolloverTasks={progress.total - progress.done > 0 ? () => void rolloverOpenTasks() : undefined}
-  onClearCompleted={!sourceMode && progress.done>0 ? () => editor?.clearCompleted() : undefined}
+  onCompleteAll={!sourceMode && progress.done < progress.total ? () => editor?.completeAll() : undefined}
   onNewNote={createNewNoteWindow}
   title={note.title}
   displayHeading={displayTitle(note.title, note.content)}
