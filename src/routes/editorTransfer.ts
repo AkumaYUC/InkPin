@@ -60,10 +60,20 @@ export function restoreBookmark(node: HTMLElement, { mark, done }: { mark?: Book
     const area = node.querySelector<HTMLTextAreaElement>('textarea.source-editor');
     const rich = node.querySelector<HTMLElement>('.ProseMirror');
     if (!area && (!rich || !node.querySelector('.editor-actions'))) return false;
-    if (mark.focus && (document.activeElement === document.body || !document.activeElement?.matches('input, textarea, [contenteditable=true]'))) {
+    const focus = () => {
+      if (document.activeElement !== document.body && document.activeElement?.matches('input, textarea, [contenteditable=true]')) return;
       const title = mark.title && document.querySelector<HTMLInputElement>(titleSelector);
       (title || area || rich)?.focus({ preventScroll: true });
       if (title && mark.title) title.setSelectionRange(mark.title.start, mark.title.end, mark.title.direction);
+    };
+    if (mark.focus) {
+      focus();
+      // A window shown after the editor mounts gives its first control keyboard focus when
+      // it becomes key; put the caret back then unless a field already has focus.
+      if (document.hasFocus?.() === false) {
+        const until = Date.now() + 5000;
+        addEventListener('focus', () => setTimeout(() => { if (Date.now() < until) focus(); }), { once: true });
+      }
     }
     if (area && mark.source) area.setSelectionRange(mark.from, mark.to, mark.backward ? 'backward' : 'forward');
     const scroll = area ?? node.querySelector<HTMLElement>('.milkdown-host');

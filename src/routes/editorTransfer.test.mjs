@@ -73,3 +73,22 @@ test('IME guard releases a composition whose field lost focus or was remounted',
   document.activeElement = field;
   assert.throws(() => ime.assertReady(), /选字/);
 });
+
+test('a handoff into a window that is shown later focuses the editor once the window is focused', async () => {
+  const listeners = [];
+  const button = { matches: () => false };
+  const rich = { matches: () => true, focus: () => { document.activeElement = rich; } };
+  const document = { body: {}, activeElement: null, hasFocus: () => false, querySelector: () => null };
+  const api = {};
+  runInNewContext(code, { exports: api, document, setTimeout, clearTimeout,
+    addEventListener: (type, fn) => listeners.push([type, fn]) });
+  const node = { closest: () => null, querySelector: s => s === '.ProseMirror' || s === '.editor-actions' ? rich : null };
+  api.restoreBookmark(node, { mark: { source: false, from: 3, to: 3, scroll: 0, backward: false, focus: true } });
+  assert.equal(document.activeElement, rich);
+  // The webview hands initial keyboard focus to its first control when the window becomes key.
+  document.activeElement = button;
+  document.hasFocus = () => true;
+  for (const [type, fn] of listeners) if (type === 'focus') fn();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(document.activeElement, rich);
+});
