@@ -8,7 +8,8 @@
   import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap } from 'lucide-svelte';
   import { answerRelease } from '$lib/editorHandoff';
   import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from '../editorTransfer';
-  import { arrangeDesktopBounds, fitBounds } from '$lib/windowGeometry';
+  import { fitBounds } from '$lib/windowGeometry';
+  import * as desktopCommands from '$lib/desktopNoteCommands';
   import { validWindow } from '$lib/centerLayout';
   import { CenterForm } from '$lib/centerForm.svelte';
   import MilkdownEditor from '../../components/MilkdownEditor.svelte';
@@ -449,18 +450,8 @@
     if (draft?.id === targetId || !id) await select(note.id);
     status = '已展开并高亮桌面便签';
   }
-  async function exitGhost(id: string) {
-    try {
-      await invoke('exit_note_ghost', { id });
-      status = '已恢复桌面便签交互';
-    } catch (e) { status = `恢复失败：${errorText(e)}`; }
-  }
-  async function clearAllGhosts() {
-    try {
-      await invoke('clear_all_ghost');
-      status = '已退出全部穿透参考模式';
-    } catch (e) { status = `恢复失败：${errorText(e)}`; }
-  }
+  async function exitGhost(id: string) { status = await desktopCommands.exitGhost(id); }
+  async function clearAllGhosts() { status = await desktopCommands.clearAllGhosts(); }
   async function changeColor(theme: NoteTheme, customColor?: string) {
     if (!draft) return;
     const current = (await loadNotes()).notes[draft.id];
@@ -629,47 +620,8 @@
     await getCurrentWindow().setFocus();
     status = '已从剪贴板新建便签';
   }
-  async function dockAllDesktopNotes() {
-    const all = Object.values((await loadNotes()).notes).filter(n => n.lifecycle === 'active' && n.placement === 'desktop');
-    if (!all.length) { status = '当前没有桌面便签'; return; }
-    const pending = all.filter(n => !(n.window?.collapsed && n.window?.edge));
-    if (!pending.length) { status = '所有桌面便签都已收纳在侧边'; return; }
-    for (const note of pending) {
-      let win = await findNoteWindow(note.id);
-      if (!win) {
-        await openNoteWindow(note);
-        win = await findNoteWindow(note.id);
-      }
-      if (win) {
-        await emitTo(win.label, 'dock-note-requested', { id: note.id, side: note.window.edge?.side ?? 'right' });
-        await new Promise(r => setTimeout(r, 90));
-      }
-    }
-    status = `已将 ${pending.length} 张桌面便签收纳到侧边`;
-  }
-  async function arrangeDesktopNotes() {
-    const all = Object.values((await loadNotes()).notes)
-      .filter(n => n.lifecycle === 'active' && n.placement === 'desktop')
-      .sort((a, b) => (b.lastFocusedAt ?? 0) - (a.lastFocusedAt ?? 0));
-    if (!all.length) { status = '当前没有桌面便签'; return; }
-    const expanded = all.filter(n => !n.window?.collapsed);
-    const targets = expanded.length ? expanded : all;
-    const displays = await form.displays();
-    const display = displays[0];
-    if (!display) { status = '无法读取显示器工作区'; return; }
-    const plan = arrangeDesktopBounds(targets, display);
-    for (const target of targets) {
-      const bounds = plan.get(target.id);
-      if (!bounds) continue;
-      let win = await findNoteWindow(target.id);
-      if (!win) {
-        await openNoteWindow(target);
-        win = await findNoteWindow(target.id);
-      }
-      if (win) await emitTo(win.label, 'arrange-note-requested', { id: target.id, bounds });
-    }
-    status = `已整齐排列 ${targets.length} 张桌面便签`;
-  }
+  async function dockAllDesktopNotes() { status = await desktopCommands.dockAllDesktopNotes(); }
+  async function arrangeDesktopNotes() { status = await desktopCommands.arrangeDesktopNotes(() => form.displays()); }
   async function openNoteFromTray(id: string) {
     const target = (await loadNotes()).notes[id];
     if (!target) return;
@@ -810,16 +762,7 @@
     }
   }
 
-  let visibility = Promise.resolve();
-  function toggleDesktop() {
-    visibility = visibility.then(async () => {
-      const all = Object.values((await loadNotes()).notes).filter(n => n.lifecycle === 'active' && n.placement === 'desktop');
-      const windows = await Promise.all(all.map(n => findNoteWindow(n.id)));
-      const shown = await Promise.all(windows.map(async w => w && await w.isVisible() ? w : null));
-      if (shown.some(Boolean)) await Promise.all(shown.map(w => w ? requestWindowVisibility(w.label, false) : Promise.resolve()));
-      else for (const note of all) await openNoteWindow(note);
-    }).catch(e => { status = String(e); });
-  }
+  const toggleDesktop = () => desktopCommands.toggleDesktopNotes(message => { status = message; });
 
   // ---- Center window form: normal window ⇄ edge handle or strip. ----
   const mac = isMacPlatform();
