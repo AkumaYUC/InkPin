@@ -13,7 +13,8 @@ const inline = s => esc(s)
 
 function tagDate(version) {
   try { return execFileSync('git', ['log', '-1', '--format=%cs', `v${version}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
-  catch { return ''; }
+  // A version being prepared has no tag yet: date it today.
+  catch { return version === notes.match(/^# .*?(\d+\.\d+\.\d+)/m)?.[1] ? new Date().toLocaleDateString('sv-SE') : ''; }
 }
 
 function body(lines) {
@@ -47,7 +48,7 @@ const page = `<!doctype html>
 <title>InkPin 更新日志</title>
 <meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 ${latest}。">
 <meta name="color-scheme" content="light dark">
-<link rel="canonical" href="https://zhong0118.github.io/InkPin/changelog/">
+<link rel="canonical" href="https://inkpin.moclab.top/changelog/">
 <link rel="icon" type="image/png" sizes="256x256" href="../media/inkpin-app-icon.png">
 <link rel="apple-touch-icon" href="../media/inkpin-app-icon.png">
 <script>
