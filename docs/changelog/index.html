@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>InkPin 更新日志</title>
-<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.2。">
+<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.3。">
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://inkpin.moclab.top/changelog/">
 <link rel="icon" type="image/png" sizes="256x256" href="../media/inkpin-app-icon.png">
@@ -22,7 +22,7 @@
   <div class="wrap head-row">
     <div class="head-left">
       <a class="brand" href="../" aria-label="InkPin 首页"><img src="../media/inkpin-app-icon.png" width="32" height="32" alt=""><span>InkPin</span></a>
-      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.2</b><span>更新日志</span></a>
+      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.3</b><span>更新日志</span></a>
     </div>
     <nav class="head-nav" aria-label="站点导航"><a href="../#experience">贴边演示</a><a href="../#themes">外观</a></nav>
     <div class="head-actions">
@@ -44,7 +44,8 @@
   </div>
   <div class="wrap guide-layout">
     <nav class="guide-toc" aria-label="版本">
-      <a href="#v1.4.2">1.4.2 <em>最新</em></a>
+      <a href="#v1.4.3">1.4.3 <em>最新</em></a>
+      <a href="#v1.4.2">1.4.2</a>
       <a href="#v1.4.1">1.4.1</a>
       <a href="#v1.4.0">1.4.0</a>
       <a href="#v1.3.8">1.3.8</a>
@@ -57,6 +58,40 @@
       <a href="#v1.3.1">1.3.1</a>
     </nav>
     <article class="guide-content changelog">
+      <section id="v1.4.3" aria-labelledby="v1.4.3-title">
+        <h2 id="v1.4.3-title">1.4.3</h2>
+        <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-11-30">2026-11-30</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.3">发布页</a></p>
+        <p>完整备份可以迁移到另一台电脑，编辑在桌面和中心之间切换时保留光标，MCP 客户端的权限可以按便签和标签设置。</p>
+        <h3>备份与迁移</h3>
+        <ul>
+        <li>「设置 → 数据与更新 → 完整备份」可导出便签、图片附件、自定义模板、设置、历史版本和活动记录。把整个备份文件夹复制到另一台电脑，选择「从文件夹恢复」即可迁移。确认前会显示便签数、附件数和缺失的图片引用。</li>
+        <li>恢复后 InkPin 会重新启动，原有数据的完整副本保存在数据目录的 <code>backups/InkPin-before-*</code> 中。恢复失败时自动还原此前的数据。</li>
+        <li>新增「自动完整备份」：选择一个文件夹（可以在移动硬盘上），应用运行期间每天备份一次，保留最近 7 份。硬盘断开或校验失败时，设置页会显示错误和上次成功的时间。</li>
+        <li>导出备份时可以继续编辑便签，不必等复制结束。</li>
+        </ul>
+        <h3>编辑与速记</h3>
+        <ul>
+        <li>在桌面便签和便签中心之间移交编辑时，光标位置、选区、滚动位置和标题输入框的焦点都会保留。</li>
+        <li>输入法还在组字时不会切换窗口或便签，避免丢字。</li>
+        <li>速记窗口按 Esc 暂时隐藏，应用运行期间再次唤起可以接着写。「清空」会丢弃当前草稿。点一下识别出的标签或提醒，就能把它保留为正文。</li>
+        </ul>
+        <h3>便签中心与桌面</h3>
+        <ul>
+        <li>便签中心窗口变窄时，窗口置顶、深浅色切换和收起到左右边缘收进标题栏的「窗口选项」菜单。「置顶」统一改称「窗口置顶」，和列表收藏区分开。</li>
+        <li>命令面板新增「桌面组」：按标签保存一组桌面便签的显示状态和位置，之后可一键切换到这一组。</li>
+        <li>默认外观更轻：浅阴影、较低的毛玻璃强度，默认关闭点阵纸纹和像素粒子动效。已经保存过的外观设置保持不变。</li>
+        </ul>
+        <h3>提醒</h3>
+        <ul>
+        <li>系统通知发送失败或没有通知权限时，到期提醒会显示失败原因，提示检查系统通知设置后延后提醒。延后提醒时也会先检查通知权限。</li>
+        </ul>
+        <h3>AI 客户端（MCP）</h3>
+        <ul>
+        <li>读写范围新增「指定便签或标签」并设为默认，可以只授权某几张便签或带某些标签的便签。</li>
+        <li>客户端覆盖已有便签的标题或正文时，需要先在「设置 → 集成」里对比当前内容和拟替换内容，确认后才会写入。</li>
+        <li>修改记录会显示是哪个客户端做的修改（客户端自报的名称）。</li>
+        </ul>
+      </section>
       <section id="v1.4.2" aria-labelledby="v1.4.2-title">
         <h2 id="v1.4.2-title">1.4.2</h2>
         <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-11-30">2026-11-30</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.2">发布页</a></p>
