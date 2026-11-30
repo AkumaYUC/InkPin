@@ -7,12 +7,13 @@
   import { getVersion } from '@tauri-apps/api/app';
   import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
   import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
-  import { ArrowLeft, Palette, AppWindow, Keyboard, Plug, Database, Check, RotateCcw, FolderOpen, Copy, RefreshCw, Download, ArchiveRestore, HardDriveDownload, FolderDown } from 'lucide-svelte';
+  import { ArrowLeft, Palette, AppWindow, Keyboard, Plug, Database, Check, RotateCcw, FolderOpen, Copy, RefreshCw, Download, ArchiveRestore, HardDriveDownload, FolderDown, ScrollText } from 'lucide-svelte';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { loadNotes } from '$lib/notesStore';
   import { shortTime } from '$lib/excerpt';
   import { exportFiles, exportFolderName } from '$lib/library';
   import IntegrationSettings from './IntegrationSettings.svelte';
+  import ChangelogDialog from './ChangelogDialog.svelte';
   import PixelMark from './PixelMark.svelte';
   import { noteColors } from '$lib/noteAppearance';
   import { applyAppearance } from '$lib/theme';
@@ -45,6 +46,7 @@
   let dataStatus = $state('');
   let updateStatus = $state('');
   let version = $state('');
+  let showChangelog = $state(false);
   let opacityPreview = $state<number>();
   let glassPreview = $state<number>();
   type Backup = { name: string; at: number; beforeRestore: boolean; size: number; notes: number };
@@ -332,12 +334,13 @@
           </div>
           {#if backupStatus}<small class="status" role="status">{backupStatus}</small>{/if}
         </div>
-        <div class="row"><div><b>版本</b><small class="brand-ver"><PixelMark variant="brand" size={14} />驻墨 InkPin {version}</small></div><button class="text" onclick={() => { updateStatus = '正在检查，结果会在系统对话框中显示'; void invoke('check_updates').catch(e => updateStatus = `检查失败：${e}`); }}><RefreshCw size={13} />检查更新</button></div>
+        <div class="row"><div><b>版本</b><small class="brand-ver"><PixelMark variant="brand" size={14} />驻墨 InkPin {version}</small></div><div class="actions"><button class="text" onclick={() => { updateStatus = '正在检查，结果会在系统对话框中显示'; void invoke('check_updates').catch(e => updateStatus = `检查失败：${e}`); }}><RefreshCw size={13} />检查更新</button><button class="text" onclick={() => showChangelog = true}><ScrollText size={13} />更新日志</button></div></div>
         {#if updateStatus}<p class="muted" role="status">{updateStatus}</p>{/if}
       {/if}
     </div>
   </div>
 </section>
+{#if showChangelog}<ChangelogDialog current={version} onClose={() => showChangelog = false} />{/if}
 
 <style>
   .settings { --nav-w: 200px; position: absolute; inset: 0; z-index: 40; display: grid; grid-template-columns: var(--nav-w) minmax(0, 1fr); background: var(--surface); color: var(--text); }
