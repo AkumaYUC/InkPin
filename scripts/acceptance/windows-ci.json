@@ -1,0 +1,5 @@
+{
+  "productName": "InkPin Acceptance",
+  "identifier": "com.pinnote.acceptance",
+  "bundle": { "createUpdaterArtifacts": false }
+}

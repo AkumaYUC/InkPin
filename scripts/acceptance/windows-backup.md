@@ -1,5 +1,17 @@
 # Windows 安装版完整恢复验收
 
+## 运行 CI（08）
+
+包含 `.github/workflows/windows-backup.yml` 的分支打开或更新 PR 时会自动运行。打开 PR 的 **Checks → Windows packaged backup (08) → acceptance** 查看结果。工作流已在默认分支注册后，也可在仓库的 **Actions → Windows packaged backup (08) → Run workflow** 选择候选分支运行，或在该分支的本地仓库执行：
+
+```sh
+gh workflow run windows-backup.yml --ref "$(git branch --show-current)"
+```
+
+作业在一次性 Windows 账户中构建 NSIS release 包，用 `/S` 安装并启动。CI 使用独立应用标识 `com.pinnote.acceptance`，在写入合成数据前通过 IPC 核对数据目录。在 **Install and exercise packaged backend** 日志中可找到安装包 SHA-256、WebView2 版本、校验失败提示、恢复前副本路径、附件哈希及两次重启的进程 ID。最后出现 `PASS: restored export and pre-restore library through installed IPC` 表示两次重启后的读回均通过。
+
+## 双账户与外置盘手工验收
+
 在独立 Windows 测试账户安装本次候选版本。记录 Windows 版本、WebView2 版本、安装包 SHA-256 和 InkPin 版本。两个测试账户 A、B 可以在同一台机器上使用，各自拥有独立数据目录。
 
 1. 在 A 新建便签，输入两行中文和一段带缩进的代码，插入一张本地 PNG。添加一个自定义模板，修改纸色，归档第二张便签。在设置中打开数据目录，记下原图 SHA-256。
