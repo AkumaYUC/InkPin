@@ -19,13 +19,13 @@
     onReminder?: () => void;
     onMoveCompletedBottom?: () => void;
     onRolloverTasks?: () => void;
-    onClearCompleted?: () => void;
+    onCompleteAll?: () => void;
     onDock?: (side:'left'|'right') => void;
     onGhost?: () => void;
   };
 
   let { sourceMode, opacity, onOpacityChange, onToggleSource, onOpenNotes,
-    onOpenTemplates, onCopy, onExport, onDelete, onQuit, onNewNote, onArchive, onReturn, onReminder, onMoveCompletedBottom, onRolloverTasks, onClearCompleted, onDock, onGhost }: Props = $props();
+    onOpenTemplates, onCopy, onExport, onDelete, onQuit, onNewNote, onArchive, onReturn, onReminder, onMoveCompletedBottom, onRolloverTasks, onCompleteAll, onDock, onGhost }: Props = $props();
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
   // Everyday actions first; window placement and lifecycle after a divider.
@@ -35,7 +35,7 @@
     { label: "模板", icon: LayoutTemplate, run: onOpenTemplates },
     ...(onMoveCompletedBottom ? [{label:"已完成项沉底",icon:ArrowDownToLine,run:onMoveCompletedBottom}] : []),
     ...(onRolloverTasks ? [{label:"未完成项转到新便签",icon:CornerDownRight,run:onRolloverTasks}] : []),
-    ...(onClearCompleted ? [{label:"移除已完成项（可撤销）",icon:CheckCheck,run:onClearCompleted}] : []),
+    ...(onCompleteAll ? [{label:"全部标为完成（可撤销）",icon:CheckCheck,run:onCompleteAll}] : []),
     { label: sourceMode ? "返回编辑" : "Markdown 源码", icon: Code2, run: onToggleSource, active: sourceMode },
     ...(onCopy ? [{ label: "复制正文", icon: Copy, run: onCopy }] : []),
     { label: "导出 Markdown", icon: Download, run: onExport },
