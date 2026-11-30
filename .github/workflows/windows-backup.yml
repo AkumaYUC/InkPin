@@ -1,0 +1,36 @@
+name: Windows packaged backup (08)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pnpm install --frozen-lockfile
+      - run: python -m pip install playwright==1.55.0 psutil==7.0.0
+      - name: Build isolated NSIS release
+        run: pnpm tauri build --ci --bundles nsis --config "$env:GITHUB_WORKSPACE/scripts/acceptance/windows-ci.json" -- --locked
+      - name: Install and exercise packaged backend
+        env:
+          ACCEPTANCE_RUNNER: ${{ runner.environment }}
+        run: python -X utf8 scripts/acceptance/windows-backup.py

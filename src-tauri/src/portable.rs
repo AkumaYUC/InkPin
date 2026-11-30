@@ -437,14 +437,19 @@ pub async fn inspect_bundle(dir: PathBuf) -> std::result::Result<Preview, String
 pub async fn export_bundle(app: AppHandle, dir: PathBuf) -> std::result::Result<PathBuf, String> {
     let attempt = crate::prepare_update(&app).await?;
     let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf> {
+    let captured = tauri::async_runtime::spawn_blocking(move || -> Result<tempfile::TempDir> {
+        let root = data_dir(&handle)?;
+        let local = tempfile::tempdir_in(&root)?;
         let state = handle.state::<NotesFileLock>();
         let _guard = state.0.lock().map_err(|_| "无法锁定便签库")?;
-        export_to(&data_dir(&handle)?, &dir, "InkPin")
+        capture(&root, local.path())?;
+        Ok(local)
     })
     .await;
     crate::resume_after_update(&app, attempt);
-    result
+    let local = captured.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || export_to(local.path(), &dir, "InkPin"))
+        .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
