@@ -207,6 +207,7 @@ fn tool(app: &AppHandle, request: &Value, settings: &Value, live: &mut Value) ->
             if !live["pending"].is_null() { return Err("REVIEW_PENDING: 已有待审核的覆盖请求".into()); }
             mutation["reviewId"] = json!(uuid::Uuid::new_v4().to_string());
             live["pending"] = mutation;
+            let _ = app.emit("integration-pending", ());
             return Ok(json!({"pending":true,"message":"请在设置 → 集成中预览并确认覆盖"}));
         }
     }

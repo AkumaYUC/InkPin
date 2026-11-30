@@ -5,7 +5,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen, emit, emitTo } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap } from 'lucide-svelte';
+  import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap, Command, Keyboard, Layers } from 'lucide-svelte';
   import { answerRelease } from '$lib/editorHandoff';
   import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from '../editorTransfer';
   import { fitBounds } from '$lib/windowGeometry';
@@ -97,6 +97,8 @@
   let saveError = $state('');
   const errorText = (e: unknown) => String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, '');
   let undo = $state<{ id: string; at: number } | null>(null);
+  // The undo link is a short second chance; the change stays in 修改记录 after it goes.
+  $effect(() => { if (!undo) return; const timer = setTimeout(() => (undo = null), 8000); return () => clearTimeout(timer); });
   let order = $state<string[]>([]);
   let listWidth = $state(LIST_WIDTH.default);
   let resizing = $state(false);
@@ -661,7 +663,9 @@
     try { if (await saveSettings(next) === 'saved') await emit('settings-changed', next); }
     catch (e) { status = `主题未保存：${errorText(e)}`; }
   }
-  async function openSettings() {
+  let settingsCategory = $state<'appearance' | 'shortcuts'>('appearance');
+  async function openSettings(category: 'appearance' | 'shortcuts' = 'appearance') {
+    settingsCategory = category;
     menu = false;
     ctxMenu = null;
     await persist().catch(() => undefined);
@@ -703,7 +707,7 @@
   function openContextMenu(event: MouseEvent, kind: 'row' | 'tab', id: string) {
     event.preventDefault();
     event.stopPropagation();
-    menu = false; filterMenu = false; tabsOverflowOpen = false;
+    menu = false; filterMenu = false; tabsOverflowOpen = false; groupMenu = false;
     const menuW = 196, menuH = kind === 'row' ? 236 : 160;
     ctxMenu = {
       kind, id,
@@ -769,8 +773,12 @@
   let dark = $state(false);
   const draftAccent = $derived(draft ? noteAccent(draft.theme, draft.customColor, dark) : undefined);
   const totalOpenTodos = $derived(notes.filter(n => n.lifecycle === 'active').reduce((sum, n) => sum + openTodos(n), 0));
+  const groupCommands = $derived(desktopGroupCommands(notes, action => run(async () => { status = await action(); })));
+  let groupMenu = $state(false);
+  let groupTrigger = $state<HTMLButtonElement>();
   const paletteCommands = $derived<PaletteCommand[]>([
-    ...desktopGroupCommands(notes, action => run(async () => { status = await action(); })),
+    { id: 'shortcuts', label: '查看全部快捷键', keywords: 'shortcut keyboard kuaijiejian', icon: Keyboard, run: () => void openSettings('shortcuts') },
+    ...groupCommands,
     { id: 'quick', label: '唤起快速速记条（HUD）', hint: `${mac ? '⌘⌥Space' : 'Alt+Shift+Space'}`, keywords: 'quick capture hud suji', icon: Zap, run: () => void openQuickCapture() },
     { id: 'new', label: '新建空白便签', hint: `${mac ? '⌘' : 'Ctrl+'}N`, keywords: 'new create xinjian', icon: Plus, run: () => run(() => create()) },
     { id: 'clipboard', label: '从剪贴板新建便签', keywords: 'clipboard paste jianqieban', icon: ClipboardPaste, run: () => run(createFromClipboard) },
@@ -855,6 +863,10 @@
   $effect(() => { if (narrow) sidebar = false; });
   let tabStrip = $state<HTMLDivElement>();
   let tabsOverflow = $state(false);
+  let tabEdges = $state({ left: false, right: false });
+  const measureTabEdges = (strip: HTMLElement) => {
+    tabEdges = { left: strip.scrollLeft > 1, right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1 };
+  };
   let showTabs = $state(true);
   // Without the tab bar the center keeps only the open note; the list does the switching.
   $effect(() => { if (!showTabs && tabs.length > 1) tabs = selected ? [selected] : []; });
@@ -870,7 +882,7 @@
     void tabs.length;
     if (!tabStrip) return;
     const strip = tabStrip;
-    const measure = () => { tabsOverflow = strip.scrollWidth > strip.clientWidth + 1; };
+    const measure = () => { tabsOverflow = strip.scrollWidth > strip.clientWidth + 1; measureTabEdges(strip); };
     const observer = new ResizeObserver(measure); observer.observe(strip); measure();
     return () => observer.disconnect();
   });
@@ -1043,7 +1055,7 @@
   </div>
 {/if}
 <main bind:this={mainEl} class:folded={!sidebar || narrow} class:narrow class:drawer={narrow && sidebar} class:mac class:glass class:settings-open={settingsOpen} class:stats-open={statsOpen || todoBoardOpen} class:resizing style:--list-w="{shownListWidth}px">
-  {#if settingsOpen}<CenterSettings onClose={() => (settingsOpen = false)} {shortcutStatus} onExportCurrent={draft ? () => void exportCurrent() : undefined} />{/if}
+  {#if settingsOpen}<CenterSettings initial={settingsCategory} onClose={() => (settingsOpen = false)} {shortcutStatus} onExportCurrent={draft ? () => void exportCurrent() : undefined} />{/if}
   {#if statsOpen && !settingsOpen}<CenterStats {notes} {openTodos} onClose={() => (statsOpen = false)} onTag={showTag} onOpen={id => { statsOpen = false; void run(() => select(id)); }} />{/if}
   {#if todoBoardOpen && !settingsOpen && !statsOpen}<TodoBoard {notes} onToggleTask={toggleTaskInNote} onOpenNote={id => { todoBoardOpen = false; void run(() => select(id)); }} onClose={() => (todoBoardOpen = false)} />{/if}
   {#if paletteOpen}<CommandPalette {notes} commands={paletteCommands} onSelectNote={id => void run(() => select(id))} onClose={() => (paletteOpen = false)} />{/if}
@@ -1057,6 +1069,7 @@
           <input bind:this={searchInput} aria-label="搜索标题和正文" placeholder="搜索便签" bind:value={query} />
           {#if query}<button type="button" class="search-clear" aria-label="清除搜索" onclick={() => { query = ''; searchInput?.focus(); }}><X size={12} /></button>{/if}
         </label>
+        <button aria-label="命令面板" title="命令面板：搜索命令、查看快捷键（{mac ? '⌘' : 'Ctrl+'}K）" onclick={() => (paletteOpen = true)}><Command size={15} /></button>
         <button aria-label="新建便签" title="新建便签（{mac ? '⌘' : 'Ctrl+'}N）" onclick={() => run(() => create())}><Plus size={16} /></button>
       </div>
       <nav>
@@ -1065,6 +1078,15 @@
           <button role="radio" aria-label="全部便签" aria-checked={filter === 'active'} class:current={filter === 'active'} onclick={() => (filter = 'active')}>全部</button>
           <button role="radio" aria-label="桌面便签" aria-checked={filter === 'desktop'} class:current={filter === 'desktop'} onclick={() => (filter = 'desktop')}>桌面</button>
         </div>
+        <button bind:this={groupTrigger} class="filter-toggle" class:on={groupMenu} aria-label="桌面组" title="桌面组：按标签切换或保存一组桌面便签" aria-expanded={groupMenu} onclick={() => (groupMenu = !groupMenu)}><Layers size={14} /></button>
+        {#if groupMenu}
+          <div class="menu group-menu" role="menu" tabindex="-1" use:popup={{ close: () => (groupMenu = false), trigger: groupTrigger }} transition:reveal>
+            <p class="menu-hint">同一标签的桌面便签是一组。切换后只显示这一组，保存会记住各窗口的位置和显示状态。</p>
+            {#each groupCommands as cmd (cmd.id)}
+              <button role="menuitem" onclick={() => { groupMenu = false; cmd.run(); }}><Hash size={14} />{cmd.label.replace(/ #.*/, '')}<small>#{cmd.label.split(' #')[1]}</small></button>
+            {:else}<p class="menu-hint">给桌面上的便签加标签后，这里会列出各个分组。</p>{/each}
+          </div>
+        {/if}
         {#if order.length}<button class="sort-reset" aria-label="恢复按编辑时间排序" title="恢复按编辑时间排序" onclick={() => (order = [])}><ClockArrowDown size={14} /></button>{/if}
         <button bind:this={filterTrigger} class="filter-toggle" class:on={quickFilterCount(quick) > 0 || filterMenu} aria-label="筛选" title="筛选：收藏、提醒、待办、标签" aria-expanded={filterMenu} onclick={() => (filterMenu = !filterMenu)}>
           <ListFilter size={14} />{#if quickFilterCount(quick)}<span class="count">{quickFilterCount(quick)}</span>{/if}
@@ -1179,7 +1201,7 @@
     inert={busy || settingsOpen || statsOpen || todoBoardOpen}>
     <header class="tabs" data-tauri-drag-region>
       <button class="list-toggle" aria-label={sidebar ? '隐藏列表' : '显示列表'} title={sidebar ? '隐藏列表' : '显示列表'} onclick={() => (sidebar = !sidebar)}><PanelLeft size={16} /></button>
-      <div class="tab-strip" bind:this={tabStrip} data-tauri-drag-region onwheel={scrollTabStrip} use:sortable={{ axis: 'x', onDrop: dropTab }}>
+      <div class="tab-strip" bind:this={tabStrip} class:fade-left={tabEdges.left} class:fade-right={tabEdges.right} data-tauri-drag-region onwheel={scrollTabStrip} onscroll={e => measureTabEdges(e.currentTarget)} use:sortable={{ axis: 'x', onDrop: dropTab }}>
         {#each showTabs ? tabs : [] as id (id)}
           {@const tabNote = notes.find(n => n.id === id)}
           {@const tabLabel = tabNote ? displayTitle(tabNote.title, tabNote.content) : '未命名便签'}
@@ -1515,6 +1537,9 @@
   .note-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; clip-path: var(--px-cut); }
 
   .desktop-tools { display: flex; gap: 6px; padding: 0 10px 8px; }
+  .group-menu { top: 36px; left: 10px; right: 10px; width: auto; max-height: min(360px, 60vh); overflow: auto; transform-origin: top center; }
+  .menu.group-menu button { display: flex; align-items: center; gap: 8px; justify-content: flex-start; }
+  .menu.group-menu small { margin-left: auto; color: var(--subtle); font-size: 11px; }
   .desktop-tools button { flex: 1; padding: 5px 8px; font-size: 11.5px; color: var(--muted); background: var(--fill); border-radius: var(--radius); }
   .desktop-tools button:hover { color: var(--text); background: var(--hover-strong); }
 
@@ -1557,6 +1582,10 @@
 
   .tab-strip { display: flex; align-items: center; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: 1; gap: 2px; }
   .tab-strip::-webkit-scrollbar { display: none; }
+  /* The scrollbar is hidden, so fade the side that has more tabs. */
+  .tab-strip { --fade-l: 0px; --fade-r: 0px; -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent); }
+  .tab-strip.fade-left { --fade-l: 32px; }
+  .tab-strip.fade-right { --fade-r: 32px; }
   .tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; min-width: 112px; max-width: 200px; height: 28px; padding: 0 3px 0 10px; border-radius: var(--px-radius); color: var(--muted); transition: background var(--motion-fast), color var(--motion-fast), box-shadow var(--motion-fast); }
   .tab:hover { background: var(--hover); }
   .tab.current { background: var(--px-selected); color: var(--text-strong); box-shadow: var(--px-selected-edge); font-weight: 600; }

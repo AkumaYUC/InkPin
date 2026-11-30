@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onMount } from 'svelte';
  import { invoke } from '@tauri-apps/api/core';
+ import { listen } from '@tauri-apps/api/event';
  import { flushNoteSave, loadNotes, noteOperation, type NotesFile, type PinNote } from '$lib/notesStore';
  import { findNoteWindow } from '$lib/noteWindows';
  import { requestWindowVisibility } from '$lib/windowVisibility';
@@ -23,10 +24,12 @@
  onMount(()=>{
    void refresh();void loadSetup();
    const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},5000);
+   // A review request shows up right away instead of on the next poll.
+   const pending=listen('integration-pending',()=>void refresh());
    // Re-check clients when coming back, e.g. after an agent finished configuring them.
    const back=()=>{if(document.visibilityState==='visible')void loadSetup();};
    document.addEventListener('visibilitychange',back);window.addEventListener('focus',back);
-   return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',back);window.removeEventListener('focus',back);};
+   return()=>{clearInterval(timer);void pending.then(stop=>stop());document.removeEventListener('visibilitychange',back);window.removeEventListener('focus',back);};
  });
  type Setup={connectionFile:string;scriptFile:string|null;nodePath:string;translocated:boolean;clients:{id:ClientId;installed:boolean;configured:boolean}[]};
  let setup=$state<Setup|null>(null);let openClient=$state<ClientId|''>('');

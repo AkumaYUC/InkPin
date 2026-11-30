@@ -313,6 +313,9 @@
     bind:this={textarea}
     class="source-editor"
     aria-label="Markdown 源码编辑"
+    spellcheck="false"
+    {...{ autocorrect: 'off' }}
+    autocapitalize="off"
     value={value}
     oninput={handleInput}
     onkeydown={handleKeydown}

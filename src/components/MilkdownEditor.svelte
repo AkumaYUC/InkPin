@@ -495,7 +495,7 @@
         .config((ctx: any) => {
           ctx.set(rootCtx, root);
           ctx.set(defaultValueCtx, value);
-          ctx.update(editorViewOptionsCtx, (options:any)=>({...options,editable:()=>!readonly}));
+          ctx.update(editorViewOptionsCtx, (options:any)=>({...options,editable:()=>!readonly,attributes:{...options.attributes,spellcheck:'false',autocorrect:'off',autocapitalize:'off'}}));
           ctx.update(remarkStringifyOptionsCtx, (options:any)=>({...options,bullet:'-',join:[...(options.join??[]),joinParsedSpread]}));
         })
         .use(commonmark)
