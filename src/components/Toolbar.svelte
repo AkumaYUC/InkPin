@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Archive, ArrowDownToLine, Bell, Check, CheckCheck, Code2, Copy, CornerDownRight, Download, EyeOff, Fullscreen, Ghost, LayoutTemplate, List, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, Trash2, Undo2 } from "lucide-svelte";
+  import { Archive, ArrowDownToLine, Bell, CheckCheck, Code2, Copy, CornerDownRight, Download, EyeOff, Ghost, LayoutTemplate, List, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, Trash2, Undo2 } from "lucide-svelte";
   import { popup, reveal } from "$lib/motion";
 
   type Props = {
@@ -22,11 +22,9 @@
     onCompleteAll?: () => void;
     onDock?: (side:'left'|'right') => void;
     onGhost?: () => void;
-    pinInFullScreen?: boolean;
-    onToggleFullScreenPin?: () => void;
   };
 
-  let { sourceMode, opacity, onOpacityChange, onToggleSource, onOpenNotes, pinInFullScreen = false, onToggleFullScreenPin,
+  let { sourceMode, opacity, onOpacityChange, onToggleSource, onOpenNotes,
     onOpenTemplates, onCopy, onExport, onDelete, onQuit, onNewNote, onArchive, onReturn, onReminder, onMoveCompletedBottom, onRolloverTasks, onCompleteAll, onDock, onGhost }: Props = $props();
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
@@ -41,16 +39,14 @@
     { label: sourceMode ? "返回编辑" : "Markdown 源码", icon: Code2, run: onToggleSource, active: sourceMode },
     ...(onCopy ? [{ label: "复制正文", icon: Copy, run: onCopy }] : []),
     { label: "导出 Markdown", icon: Download, run: onExport },
-    // Window placement starts after the divider; the full-screen option leads it when offered.
-    ...(onToggleFullScreenPin ? [{ divider: true, label: "在全屏 App 中也显示", icon: Fullscreen, run: onToggleFullScreenPin, checked: pinInFullScreen }] : []),
-    { divider: !onToggleFullScreenPin, label: "在便签中心查看", icon: List, run: onOpenNotes },
+    { divider: true, label: "在便签中心查看", icon: List, run: onOpenNotes },
     ...(onReturn ? [{label:"收回中心", icon:Undo2, run:onReturn}] : []),
     ...(onGhost ? [{label:"穿透参考模式", icon:Ghost, run:onGhost}] : []),
     ...(onDock ? [{label:'收纳到左侧',icon:PanelLeftClose,run:()=>onDock('left')},{label:'收纳到右侧',icon:PanelRightClose,run:()=>onDock('right')}] : []),
     { label: "隐藏便签", icon: EyeOff, run: onQuit },
     ...(onArchive ? [{label:"归档", icon:Archive, run:onArchive}] : []),
     { label: "删除便签", icon: Trash2, run: onDelete, danger: true },
-  ] as Array<{label:string;icon:typeof Plus;run:()=>void;active?:boolean;danger?:boolean;divider?:boolean;checked?:boolean}>);
+  ] as Array<{label:string;icon:typeof Plus;run:()=>void;active?:boolean;danger?:boolean;divider?:boolean}>);
 
   function select(action: () => void) {
     trigger?.focus();
@@ -79,12 +75,10 @@
       {/if}
       {#each actions as action}
         {#if action.divider}<hr aria-hidden="true" />{/if}
-        <button type="button" role={action.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={action.checked}
-          class:active={action.active || action.checked} class:danger={action.danger}
+        <button type="button" role="menuitem" class:active={action.active} class:danger={action.danger}
           onclick={() => select(action.run)}>
           <action.icon size={15} />
           <span>{action.label}</span>
-          {#if action.checked}<Check size={14} />{/if}
         </button>
       {/each}
     </div>

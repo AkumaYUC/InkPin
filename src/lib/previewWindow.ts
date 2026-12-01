@@ -46,7 +46,7 @@ async function previewWindow() {
 }
 
 let seq = 0;
-export async function showPreview(note: PinNote) {
+export async function showPreview(note: PinNote, fullScreen = false) {
   const owner = getCurrentWindow();
   const [p, size, scale] = await Promise.all([owner.outerPosition(), owner.innerSize(), owner.scaleFactor()]);
   const logical = size.toLogical(scale);
@@ -77,7 +77,7 @@ export async function showPreview(note: PinNote) {
   };
   await emitTo(PREVIEW_LABEL, 'preview-show', summary);
   await win.setPosition(isMacPlatform() ? new LogicalPosition(target.x,target.y) : new PhysicalPosition(target.x,target.y));
-  if (isMacPlatform()) await invoke('set_note_pin', { pinned: true, fullScreen: note.alwaysOnTop && note.pinInFullScreen === true, preview: true });
+  if (isMacPlatform()) await invoke('set_note_pin', { pinned: true, fullScreen: note.alwaysOnTop && fullScreen, preview: true });
   if (id !== seq) return;
   await win.show(); // Deliberately never setFocus or use openNoteWindow here.
 }

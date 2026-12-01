@@ -137,7 +137,6 @@
 
   const noteSettings = $derived({
     alwaysOnTop: note.alwaysOnTop,
-    pinInFullScreen: pinned && note.pinInFullScreen === true,
     opacity: note.opacity,
     theme: note.theme,
     customColor: note.customColor,
@@ -382,7 +381,7 @@
 
   $effect(() => {
     if (!settingsReady || !ready || isDeleting) return;
-    void setPin(pinned, note.pinInFullScreen).catch(error => { status = `窗口置顶失败：${errorText(error)}`; });
+    void setPin(pinned, globalSettings.behavior.pinInFullScreen).catch(error => { status = `窗口置顶失败：${errorText(error)}`; });
   });
   // Native shadow for "standard"; edge tabs sit flush on the screen edge and keep none.
   let noteShadow = $state<"off" | "light" | "standard">("standard");
@@ -617,8 +616,8 @@
     status = `已套用模板：${template.name}`;
   }
 
-  // Notes that never join full-screen Spaces keep the plain window pin; only a note that
-  // turns the option on (this run) goes through the native panel path, including to turn it off.
+  // Until 置顶便签在全屏 App 中也显示 is turned on, notes keep the plain window pin; once it
+  // has been on (this run) the native panel path also handles turning it off.
   let nativePin = false;
   function setPin(pinned: boolean, fullScreen: boolean) {
     nativePin ||= mac && pinned && fullScreen === true;
@@ -628,7 +627,7 @@
 
   async function togglePin() {
     const next = !note.alwaysOnTop;
-    await changeAppearance(next ? { alwaysOnTop: true } : { alwaysOnTop: false, pinInFullScreen: false });
+    await changeAppearance({ alwaysOnTop: next });
     if (note.alwaysOnTop === next) status = next ? "窗口已置顶" : "已取消窗口置顶";
   }
 
@@ -997,7 +996,7 @@
       const [current, monitors] = await Promise.all([readWindowBounds(), availableMonitors()]);
       await setWindowBounds(restoreBounds(note.window, current, normalizeDisplays(monitors, isMacPlatform())), Boolean(note.window.collapsed));
     }
-    await setPin(note.alwaysOnTop, note.pinInFullScreen);
+    await setPin(note.alwaysOnTop, globalSettings.behavior.pinInFullScreen);
   }
 
   async function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
@@ -1207,7 +1206,7 @@
     clearTimeout(previewTimer);
     void emit('preview-hover',{id:note.id,inside:hovering});
     // Only a resting pointer previews: not while dragging, not mid-transition, not with a button held.
-    if(hovering && !dragging && !transitioning && note.window.collapsed && globalSettings.behavior.hoverPreview) previewTimer = setTimeout(() => void showPreview(note).then(()=>{if(!hovering)void emit('preview-hover',{id:note.id,inside:false});}).catch(()=>undefined), 350);
+    if(hovering && !dragging && !transitioning && note.window.collapsed && globalSettings.behavior.hoverPreview) previewTimer = setTimeout(() => void showPreview(note, globalSettings.behavior.pinInFullScreen).then(()=>{if(!hovering)void emit('preview-hover',{id:note.id,inside:false});}).catch(()=>undefined), 350);
   }
   async function lifecycle(id:string, op:string) {
     try {
@@ -1267,7 +1266,6 @@
   onTitleChange={updateTitle}
   onOpacityChange={updateOpacity}
   onTogglePin={togglePin}
-  onToggleFullScreenPin={mac ? () => void changeAppearance({ alwaysOnTop: true, pinInFullScreen: !noteSettings.pinInFullScreen }) : undefined}
   onToggleSource={toggleSource}
   onOpenNotes={openNoteList}
   onOpenTemplates={() => {

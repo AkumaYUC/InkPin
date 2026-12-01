@@ -328,6 +328,10 @@
           <input type="checkbox" role="switch" checked={settings.behavior.restoreSession} onchange={e => patch('behavior', { ...settings!.behavior, restoreSession: e.currentTarget.checked })} /></label>
         <label class="row"><div><b>显示标签栏</b><small>关闭后中心只保留当前便签，用左侧列表切换</small></div>
           <input type="checkbox" role="switch" checked={settings.behavior.showTabs} onchange={e => patch('behavior', { ...settings!.behavior, showTabs: e.currentTarget.checked })} /></label>
+        {#if isMacPlatform()}
+          <label class="row"><div><b>置顶便签在全屏 App 中也显示</b><small>其他 App 全屏时，置顶的桌面便签也浮在上面，新建的便签同样适用。看视频或演示时可先关闭</small></div>
+            <input type="checkbox" role="switch" checked={settings.behavior.pinInFullScreen} onchange={e => patch('behavior', { ...settings!.behavior, pinInFullScreen: e.currentTarget.checked })} /></label>
+        {/if}
         <h3>新便签默认值</h3>
         <div class="row"><div><b>颜色</b></div>
           <div class="swatches" role="radiogroup" aria-label="默认颜色">
