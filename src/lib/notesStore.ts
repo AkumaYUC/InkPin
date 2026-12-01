@@ -51,7 +51,6 @@ export type PinNote = {
   customColor: string;
   opacity: number;
   alwaysOnTop: boolean;
-  pinInFullScreen: boolean;
   window: NoteWindowState;
   createdAt: number;
   updatedAt: number;
@@ -269,7 +268,7 @@ export async function noteOperation(note: PinNote, op: string, extra: Record<str
   if (result) {
     if(op==='appearance') {
       const {theme,customColor,opacity,alwaysOnTop,starredAt,tags}=result;
-      Object.assign(note,{theme,customColor,opacity,alwaysOnTop,pinInFullScreen:result.pinInFullScreen === true,starredAt,tags});
+      Object.assign(note,{theme,customColor,opacity,alwaysOnTop,starredAt,tags});
     } else if (op === 'window') {
       note.window = result.window;
     } else { revisions.set(note.id, result.revision); Object.assign(note, result); }
@@ -332,7 +331,6 @@ export function createNote(seed: Partial<PinNote> = {}): PinNote {
     customColor: seed.customColor ?? defaultSettings.defaultNote.customColor,
     opacity: seed.opacity ?? defaultSettings.defaultNote.opacity,
     alwaysOnTop: seed.alwaysOnTop ?? defaultSettings.defaultNote.alwaysOnTop,
-    pinInFullScreen: seed.pinInFullScreen === true,
     window: { ...defaultWindow, ...seed.window },
     createdAt: seed.createdAt ?? now,
     updatedAt: seed.updatedAt ?? now,

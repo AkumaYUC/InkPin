@@ -5,7 +5,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen, emit, emitTo } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap, Command, Keyboard, Layers, Fullscreen } from 'lucide-svelte';
+  import { PanelLeft, Plus, X, MoreHorizontal, Monitor, Archive, Trash2, Settings, Search, Minimize2, ChevronsLeft, ChevronsRight, PenLine, ClockArrowDown, Sun, Moon, Star, ListFilter, History, ChartColumn, Hash, Check, Bell, ListTodo, CheckCheck, MonitorDown, ArchiveRestore, CopyPlus, RefreshCw, Code2, LayoutTemplate, ChevronDown, Copy, Download, PanelRightClose, LayoutGrid, ArrowDownToLine, CornerDownRight, FileDown, EyeOff, ClipboardPaste, Ghost, Zap, Command, Keyboard, Layers } from 'lucide-svelte';
   import { answerRelease } from '$lib/editorHandoff';
   import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from '../editorTransfer';
   import { fitBounds } from '$lib/windowGeometry';
@@ -366,16 +366,6 @@
       entries.push({ title: titleFromFilename(filePath), content });
     }
     await importMarkdownEntries(entries);
-  }
-  async function toggleFullScreenPin() {
-    const current = await loadSettings();
-    const enabled = !current.behavior.pinInFullScreen;
-    const next: AppSettings = { ...current, behavior: { ...current.behavior, pinInFullScreen: enabled } };
-    appSettings = next;
-    try {
-      if (await saveSettings(next) === 'saved') await emit('settings-changed', next);
-    } catch (e) { status = `设置未保存：${errorText(e)}`; return; }
-    status = enabled ? '置顶便签会在全屏 App 中显示' : '置顶便签不再进入全屏 App';
   }
   async function togglePrivacyMode() {
     const current = await loadSettings();
@@ -805,7 +795,6 @@
     ] : []),
     { id: 'dock-all', label: '全部桌面便签收纳到侧边', keywords: 'dock edge shouna', icon: PanelRightClose, run: () => run(dockAllDesktopNotes) },
     { id: 'arrange', label: '整齐排列桌面便签', keywords: 'arrange tile pailie', icon: LayoutGrid, run: () => run(arrangeDesktopNotes) },
-    ...(mac ? [{ id: 'fullscreen-pin', label: appSettings.behavior.pinInFullScreen ? '置顶便签不在全屏 App 中显示' : '置顶便签在全屏 App 中也显示', keywords: 'fullscreen space quanping zhiding pin', icon: Fullscreen, run: () => void toggleFullScreenPin() }] : []),
     { id: 'privacy', label: privacyMode ? '关闭隐私防截屏模式' : '开启隐私防截屏模式', keywords: 'privacy hide share yinsi', icon: EyeOff, run: () => void togglePrivacyMode() },
     { id: 'theme', label: dark ? '切换到浅色外观' : '切换到深色外观', keywords: 'dark light theme zhuti', icon: dark ? Sun : Moon, run: () => void toggleTheme() },
     { id: 'stats', label: '打开写作与待办统计', keywords: 'stats heatmap tongji', icon: ChartColumn, run: () => { settingsOpen = false; todoBoardOpen = false; statsOpen = true; } },
@@ -942,7 +931,7 @@
         if (!editable && n.window.collapsed) resumeEditor(n);
         draft = { ...draft, window: n.window }; if (handoff === payload.id) handoff = ''; void form.syncDock(); return;
       }
-      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, pinInFullScreen: n.pinInFullScreen === true, starredAt: n.starredAt, tags: n.tags }; return; }
+      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, starredAt: n.starredAt, tags: n.tags }; return; }
       if (payload.op === 'reminder') draft = { ...draft, reminder: n.reminder };
       const verdict = classifyChange(payload, { label: 'main', revision: draft.revision, title: draft.title, content: draft.content, lifecycle: draft.lifecycle, placement: draft.placement });
       if (verdict === 'conflict') {

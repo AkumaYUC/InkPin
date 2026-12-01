@@ -340,9 +340,6 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
             }
             note["alwaysOnTop"] = pin.clone();
         }
-        if let Some(value) = patch.get("pinInFullScreen") {
-            note["pinInFullScreen"] = json!(value.as_bool().ok_or("Invalid full-screen pin state")?);
-        }
         // Starring (kept at the top of the list) and tags are list metadata, like colour.
         if let Some(starred) = patch.get("starredAt") {
             if !(starred.is_null() || starred.as_u64().is_some()) {
@@ -915,13 +912,12 @@ mod tests {
         let mut f = file();
         mutate(
             &mut f,
-            &json!({"id":"a","op":"appearance","patch":{"theme":"sky","alwaysOnTop":true,"pinInFullScreen":true}}),
+            &json!({"id":"a","op":"appearance","patch":{"theme":"sky"}}),
         )
         .unwrap();
         assert_eq!(f["notes"]["a"]["revision"], 1);
         mutate(&mut f,&json!({"id":"a","op":"save","expectedRevision":1,"patch":{"content":"new draft","theme":"paper"}})).unwrap();
         assert_eq!(f["notes"]["a"]["theme"], "sky");
-        assert_eq!(f["notes"]["a"]["pinInFullScreen"], true);
         assert_eq!(f["notes"]["a"]["content"], "new draft");
         assert!(mutate(
             &mut f,

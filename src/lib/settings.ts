@@ -14,7 +14,7 @@ export type ShadowLevel = "off" | "light" | "standard";
 /** `glass`: how see-through windows are on macOS, 0 (solid) to 100; the desktop shows through blurred. */
 export type AppearanceSettings = { theme: ThemeMode; centerShadow: ShadowLevel; noteShadow: ShadowLevel; reduceMotion: boolean; glass: number; celebrate: boolean; editorFontSize: number; paperGrid: boolean };
 /** `hideFromCapture`: ask the system to keep PinNote windows out of screenshots and screen sharing. */
-export type BehaviorSettings = { edgeSnap: boolean; hoverPreview: boolean; restoreSession: boolean; hideFromCapture: boolean; fadeOnBlur: boolean; showTabs: boolean; pinInFullScreen: boolean };
+export type BehaviorSettings = { edgeSnap: boolean; hoverPreview: boolean; restoreSession: boolean; hideFromCapture: boolean; fadeOnBlur: boolean; showTabs: boolean };
 
 export type TrashDays = 0 | 30 | 60 | 90;
 export const trashDayOptions: TrashDays[] = [30, 60, 90, 0];
@@ -52,7 +52,7 @@ export const macDefaultShortcuts: ShortcutConfig = {
 export const defaultShortcuts: ShortcutConfig = windowsDefaultShortcuts;
 
 export const defaultAppearance: AppearanceSettings = { theme: "system", centerShadow: "light", noteShadow: "light", reduceMotion: false, glass: 25, celebrate: false, editorFontSize: 14, paperGrid: false };
-export const defaultBehavior: BehaviorSettings = { edgeSnap: true, hoverPreview: true, restoreSession: true, hideFromCapture: false, fadeOnBlur: false, showTabs: true, pinInFullScreen: false };
+export const defaultBehavior: BehaviorSettings = { edgeSnap: true, hoverPreview: true, restoreSession: true, hideFromCapture: false, fadeOnBlur: false, showTabs: true };
 
 export const defaultSettings: AppSettings = {
   autoStart: false,

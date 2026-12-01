@@ -1,5 +1,4 @@
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { invoke } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow, availableMonitors, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
 import { isMacPlatform } from './settings';
@@ -46,7 +45,7 @@ async function previewWindow() {
 }
 
 let seq = 0;
-export async function showPreview(note: PinNote, fullScreen = false) {
+export async function showPreview(note: PinNote) {
   const owner = getCurrentWindow();
   const [p, size, scale] = await Promise.all([owner.outerPosition(), owner.innerSize(), owner.scaleFactor()]);
   const logical = size.toLogical(scale);
@@ -77,7 +76,6 @@ export async function showPreview(note: PinNote, fullScreen = false) {
   };
   await emitTo(PREVIEW_LABEL, 'preview-show', summary);
   await win.setPosition(isMacPlatform() ? new LogicalPosition(target.x,target.y) : new PhysicalPosition(target.x,target.y));
-  if (isMacPlatform()) await invoke('set_note_pin', { pinned: true, fullScreen: note.alwaysOnTop && fullScreen, preview: true });
   if (id !== seq) return;
   await win.show(); // Deliberately never setFocus or use openNoteWindow here.
 }
