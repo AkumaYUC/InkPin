@@ -212,6 +212,13 @@ export function markdownExportContent(content: string) {
   return { content, assets: [...assets] };
 }
 
+/** Status suffix for images an export could not include; the text was exported anyway. */
+export function missingImages(missing?: string[] | null) {
+  if (!missing?.length) return '';
+  const names = missing.slice(0, 3).join('、') + (missing.length > 3 ? ' 等' : '');
+  return `，缺少 ${missing.length} 张图片：${names}`;
+}
+
 /** One Markdown file per note: active notes at the top level, archived ones in 归档/. The trash is left out. */
 export function exportFiles(notes: Array<Pick<Listed, 'title' | 'lifecycle'> & { content: string }>) {
   const used = new Set<string>();

@@ -229,12 +229,13 @@ pub struct MarkdownFile {
 /// Write the Markdown files the center prepared into a new folder inside `dir`,
 /// copying any local `assets/<file>` images referenced by the notes alongside them.
 #[tauri::command]
-pub fn export_notes(app: AppHandle, dir: String, folder: String, files: Vec<MarkdownFile>) -> Result<String, String> {
-    let base = export_markdown_folder(&data_dir(&app)?, Path::new(&dir), &folder, &files)?;
-    Ok(base.to_string_lossy().to_string())
+pub fn export_notes(app: AppHandle, dir: String, folder: String, files: Vec<MarkdownFile>) -> Result<Value, String> {
+    let (base, missing) = export_markdown_folder(&data_dir(&app)?, Path::new(&dir), &folder, &files)?;
+    Ok(json!({"path": base.to_string_lossy(), "missing": missing}))
 }
 
-fn export_markdown_folder(root: &Path, dir: &Path, folder: &str, files: &[MarkdownFile]) -> Result<PathBuf, String> {
+/// The folder and the images the notes refer to but this library no longer has.
+fn export_markdown_folder(root: &Path, dir: &Path, folder: &str, files: &[MarkdownFile]) -> Result<(PathBuf, Vec<String>), String> {
     let name = safe_relative(folder)
         .filter(|p| p.components().count() == 1)
         .ok_or("导出文件夹名无效")?;
@@ -243,6 +244,7 @@ fn export_markdown_folder(root: &Path, dir: &Path, folder: &str, files: &[Markdo
         return Err("导出文件夹已存在".into());
     }
     let stage = tempfile::tempdir_in(dir).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
+    let mut missing = Vec::new();
     for file in files {
         let rel = safe_relative(&file.path).ok_or("导出文件名无效")?;
         let target = stage.path().join(rel);
@@ -251,13 +253,15 @@ fn export_markdown_folder(root: &Path, dir: &Path, folder: &str, files: &[Markdo
         fs::File::create_new(&target)
             .and_then(|mut f| { f.write_all(file.content.as_bytes())?; f.sync_all() })
             .map_err(|e| format!("无法写入 {}：{e}", target.display()))?;
-        copy_referenced_assets(root, &file.assets, parent)?;
+        for name in copy_referenced_assets(root, &file.assets, parent)? {
+            if !missing.contains(&name) { missing.push(name); }
+        }
     }
     if base.try_exists().map_err(|e| e.to_string())? {
         return Err("导出文件夹已存在".into());
     }
     fs::rename(stage.path(), &base).map_err(|e| format!("无法保存导出文件夹：{e}"))?;
-    Ok(base)
+    Ok((base, missing))
 }
 
 pub fn asset_mime(name: &str) -> Option<&'static str> {
@@ -303,7 +307,8 @@ pub fn extract_asset_names(markdown: &str) -> Vec<String> {
     names
 }
 
-pub fn export_markdown(root: &Path, path: &Path, body: &str, assets: &[String]) -> Result<(), String> {
+/// Returns the images the note refers to but this library no longer has; the text is exported anyway.
+pub fn export_markdown(root: &Path, path: &Path, body: &str, assets: &[String]) -> Result<Vec<String>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => return Err("导出位置不是普通文件".into()),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("无法检查导出位置：{e}")),
@@ -313,9 +318,9 @@ pub fn export_markdown(root: &Path, path: &Path, body: &str, assets: &[String]) 
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("无法创建导出文件：{e}"))?;
     staged.write_all(body.as_bytes()).and_then(|()| staged.as_file().sync_all())
         .map_err(|e| format!("无法写入便签：{e}"))?;
-    copy_referenced_assets(root, assets, parent)?;
+    let missing = copy_referenced_assets(root, assets, parent)?;
     staged.persist(path).map_err(|e| format!("无法保存便签：{e}"))?;
-    Ok(())
+    Ok(missing)
 }
 
 fn existing_asset(target: &Path, bytes: &[u8]) -> Result<bool, String> {
@@ -332,19 +337,28 @@ fn existing_asset(target: &Path, bytes: &[u8]) -> Result<bool, String> {
     Err(format!("导出位置已有不同的附件 {}", target.display()))
 }
 
-fn copy_referenced_assets(root: &Path, names: &[String], target_dir: &Path) -> Result<(), String> {
+fn copy_referenced_assets(root: &Path, names: &[String], target_dir: &Path) -> Result<Vec<String>, String> {
+    let mut missing = Vec::new();
     if names.is_empty() {
-        return Ok(());
+        return Ok(missing);
     }
     let dest_dir = target_dir.join("assets");
     let mut pending = Vec::new();
     for name in names {
-        let clean = safe_relative(name).filter(|p| p.file_name() == Some(p.as_os_str()))
-            .ok_or_else(|| format!("附件路径无效：{name}"))?;
-        if asset_mime(name).is_none() { return Err(format!("不支持的图片附件：{name}")); }
+        // An image this library does not have is reported, not fatal: the text still exports.
+        let Some(clean) = safe_relative(name).filter(|p| p.file_name() == Some(p.as_os_str()) && asset_mime(name).is_some()) else {
+            if !missing.contains(name) { missing.push(name.clone()); }
+            continue;
+        };
         let source = root.join("assets").join(&clean);
-        if !fs::symlink_metadata(&source).map_err(|e| format!("无法读取附件 {name}：{e}"))?.is_file() {
-            return Err(format!("附件不是普通文件：{name}"));
+        match fs::symlink_metadata(&source) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(format!("附件不是普通文件：{name}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !missing.contains(name) { missing.push(name.clone()); }
+                continue;
+            }
+            Err(e) => return Err(format!("无法读取附件 {name}：{e}")),
         }
         let bytes = fs::read(source).map_err(|e| format!("无法读取附件 {name}：{e}"))?;
         let target = dest_dir.join(clean);
@@ -354,6 +368,9 @@ fn copy_referenced_assets(root: &Path, names: &[String], target_dir: &Path) -> R
         staged.write_all(&bytes).and_then(|()| staged.as_file().sync_all())
             .map_err(|e| format!("无法复制附件 {name}：{e}"))?;
         pending.push((staged, target));
+    }
+    if pending.is_empty() {
+        return Ok(missing);
     }
     fs::create_dir_all(&dest_dir).map_err(|e| format!("无法创建附件目录：{e}"))?;
     if !fs::symlink_metadata(&dest_dir).is_ok_and(|m| m.is_dir()) {
@@ -370,7 +387,7 @@ fn copy_referenced_assets(root: &Path, names: &[String], target_dir: &Path) -> R
             return Err(format!("无法保存附件 {}：{error}", target.display()));
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
 #[tauri::command]
@@ -477,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn markdown_export_preserves_existing_files_on_missing_or_blocked_assets() {
+    fn markdown_export_reports_missing_images_and_preserves_files_on_blocked_assets() {
         use std::fs;
         let source = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
@@ -486,12 +503,13 @@ mod tests {
         fs::write(&path, "old note").unwrap();
         fs::create_dir(source.path().join("assets")).unwrap();
         fs::write(source.path().join("assets/ok.png"), "ok").unwrap();
-        let error = export_markdown(source.path(), &path, body, &["ok.png".into(), "missing.png".into()]).unwrap_err();
-        assert!(error.contains("missing.png"), "{error}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "old note");
-        assert!(!dest.path().join("assets/ok.png").exists());
+        let missing = export_markdown(source.path(), &path, body, &["ok.png".into(), "missing.png".into(), "x.svg".into()]).unwrap();
+        assert_eq!(missing, ["missing.png", "x.svg"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+        assert_eq!(fs::read_to_string(dest.path().join("assets/ok.png")).unwrap(), "ok");
+        fs::write(&path, "old note").unwrap();
         let assets = dest.path().join("assets");
-        if assets.is_dir() { fs::remove_dir(&assets).unwrap(); }
+        fs::remove_dir_all(&assets).unwrap();
         fs::write(&assets, "keep").unwrap();
         assert!(export_markdown(source.path(), &path, "![ok](assets/ok.png)", &["ok.png".into()]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "old note");
@@ -519,15 +537,18 @@ mod tests {
             MarkdownFile { path: "归档/two.md".into(), content: "![local](assets/img.png)".into(), assets: vec!["img.png".into()] },
         ];
         let export = || export_markdown_folder(source.path(), dest.path(), "export", &files);
-        let error = export().unwrap_err();
-        assert!(error.contains("img.png"), "{error}");
-        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+        let (saved, missing) = export().unwrap();
+        assert_eq!(missing, ["img.png"]);
+        assert_eq!(fs::read_to_string(saved.join("归档/two.md")).unwrap(), files[1].content);
+        assert!(!saved.join("归档/assets").exists());
+        assert!(export().is_err());
+        fs::remove_dir_all(&saved).unwrap();
         fs::create_dir(source.path().join("assets")).unwrap();
         fs::write(source.path().join("assets/img.png"), "png").unwrap();
-        let saved = export().unwrap();
+        let (saved, missing) = export().unwrap();
+        assert!(missing.is_empty());
         assert_eq!(fs::read_to_string(saved.join("归档/assets/img.png")).unwrap(), "png");
         assert_eq!(fs::read_to_string(saved.join("one.md")).unwrap(), files[0].content);
-        assert!(export().is_err());
     }
 
     #[test]
@@ -536,7 +557,7 @@ mod tests {
         let dest = tempfile::tempdir().unwrap();
         let body = "```markdown\n![example](assets/demo.png)\n```";
         let target = dest.path().join("code.md");
-        export_markdown(source.path(), &target, body, &[]).unwrap();
+        assert!(export_markdown(source.path(), &target, body, &[]).unwrap().is_empty());
         assert_eq!(fs::read_to_string(target).unwrap(), body);
     }
 }

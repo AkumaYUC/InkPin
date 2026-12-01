@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [下载安装](https://github.com/Zhong0118/InkPin/releases/latest)
 
-本文按 1.4.6 编写。
+本文按 1.4.7 编写。
 
 ## 快速速记
 

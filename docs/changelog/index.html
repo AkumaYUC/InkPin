@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>InkPin 更新日志</title>
-<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.6。">
+<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.7。">
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://inkpin.moclab.top/changelog/">
 <link rel="icon" type="image/png" sizes="256x256" href="../media/inkpin-app-icon.png">
@@ -22,7 +22,7 @@
   <div class="wrap head-row">
     <div class="head-left">
       <a class="brand" href="../" aria-label="InkPin 首页"><img src="../media/inkpin-app-icon.png" width="32" height="32" alt=""><span>InkPin</span></a>
-      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.6</b><span>更新日志</span></a>
+      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.7</b><span>更新日志</span></a>
     </div>
     <nav class="head-nav" aria-label="站点导航"><a href="../#experience">贴边演示</a><a href="../#themes">外观</a></nav>
     <div class="head-actions">
@@ -44,7 +44,8 @@
   </div>
   <div class="wrap guide-layout">
     <nav class="guide-toc" aria-label="版本">
-      <a href="#v1.4.6">1.4.6 <em>最新</em></a>
+      <a href="#v1.4.7">1.4.7 <em>最新</em></a>
+      <a href="#v1.4.6">1.4.6</a>
       <a href="#v1.4.5">1.4.5</a>
       <a href="#v1.4.4">1.4.4</a>
       <a href="#v1.4.3">1.4.3</a>
@@ -61,6 +62,19 @@
       <a href="#v1.3.1">1.3.1</a>
     </nav>
     <article class="guide-content changelog">
+      <section id="v1.4.7" aria-labelledby="v1.4.7-title">
+        <h2 id="v1.4.7-title">1.4.7</h2>
+        <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-12-01">2026-12-01</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.7">发布页</a></p>
+        <p>修正 1.4.6 带来的几处问题：缺图不再阻止导出，待办汇总勾选更稳，未开启全屏显示的便签保持原来的置顶方式。</p>
+        <h3>修复</h3>
+        <ul>
+        <li>导出 Markdown 时，如果便签引用的图片已不在本机，正文照常导出，完成提示里列出缺少的图片。之前一张缺图会让单篇导出和「导出全部」整体失败。</li>
+        <li>在中心刚输入文字后，从待办汇总勾选同一张便签里的待办，不会再先提示「待办已更新」。</li>
+        <li>只有开启「在全屏 App 中也显示」的便签才使用新的全屏置顶方式，其余便签的置顶与 1.4.5 相同。</li>
+        <li>「设置 → 集成」的修改记录恢复为只列出 AI 客户端的修改。手动归档或移到回收站的便签，在「撤销移除」消失后可到归档或回收站里恢复。</li>
+        <li>便签更多菜单中「在全屏 App 中也显示」的位置固定在窗口操作一组的开头。</li>
+        </ul>
+      </section>
       <section id="v1.4.6" aria-labelledby="v1.4.6-title">
         <h2 id="v1.4.6-title">1.4.6</h2>
         <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-12-01">2026-12-01</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.6">发布页</a></p>

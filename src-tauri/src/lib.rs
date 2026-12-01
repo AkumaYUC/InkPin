@@ -553,9 +553,8 @@ fn load_settings(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn write_markdown_file(app: AppHandle, path: String, content: String, assets: Vec<String>) -> Result<String, String> {
-    backup::export_markdown(&data_dir(&app)?, std::path::Path::new(&path), &content, &assets)?;
-    Ok(path)
+fn write_markdown_file(app: AppHandle, path: String, content: String, assets: Vec<String>) -> Result<Vec<String>, String> {
+    backup::export_markdown(&data_dir(&app)?, std::path::Path::new(&path), &content, &assets)
 }
 
 #[tauri::command]

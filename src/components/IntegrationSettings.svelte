@@ -16,7 +16,8 @@
       const next=await invoke<typeof settings>('integration_status');
       settings={...next,noteIds:next.noteIds??[],tags:next.tags??[]};
      const file=await loadNotes(); notes=file.notes;
-     history=[...(file.history??[])].reverse();
+     // Agent changes, plus the version saved right before each restore so that one is visible too.
+     history=(file.history??[]).filter(h=>h.source==='agent'||h.op==='undo').reverse();
    }catch(e){status=String(e);}
  }
  // Polls only while this view is shown and the window is visible.
@@ -48,7 +49,7 @@
  function isLatest(item:Entry){
    const current=notes[item.note.id];
    const newest=history.find(h=>h.note.id===item.note.id);
-   return item.op!=='undo'&&newest?.at===item.at&&current?.revision===(item.note.revision??0)+(item.op==='create'?0:1);
+    return item.source==='agent'&&newest===item&&current?.revision===(item.note.revision??0)+(item.op==='create'?0:1);
  }
  async function restore(item:Entry){
    const id=item.note.id; const current=notes[id];
@@ -130,11 +131,11 @@
  <p>配好后保持驻墨运行（可收进托盘），在 agent 里直接用自然语言说，比如“把刚才的结论记到驻墨”“搜一下驻墨里关于报销的便签”“明早 9 点提醒我看这张便签”。</p>
  <code>{settings.connectionFile}</code>
  <p>客户端可用标签和颜色新建便签，也可直接放到桌面。修改需要当前版本，便签有未保存的草稿时不能写入。最多保留 100 条可恢复记录。</p>
- <h3>修改记录</h3>
+ <h3>客户端修改记录</h3>
  {#each history as item(item.at)}
    {@const latest=isLatest(item)}
     <div class="change"><span>{item.note.title||'未命名便签'}<small>{new Date(item.at).toLocaleString()} · {item.source==='agent'?`${item.client||'未知客户端'} · `:''}{opLabel[item.op]??item.op}</small></span>
-     <button disabled={busy} title={latest?'撤销这次修改':'用这次修改之前的版本替换当前内容'} onclick={()=>restore(item)}>{latest?'撤销这次修改':'恢复到此前版本'}</button></div>
+     <button disabled={busy} title={latest?'撤销 agent 的这次修改':'用这次修改之前的版本替换当前内容'} onclick={()=>restore(item)}>{latest?'撤销这次修改':'恢复到此前版本'}</button></div>
  {:else}<p>暂无修改</p>{/each}
  <p role="status">{status}</p>
 </section>
