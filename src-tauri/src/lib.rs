@@ -4,8 +4,6 @@ mod portable;
 mod integration;
 mod journal;
 mod notes;
-#[cfg(target_os = "macos")]
-mod note_pin;
 mod perf;
 mod reminders;
 mod updater;
@@ -1136,8 +1134,6 @@ pub fn run() {
         .on_page_load(|webview, _| backup::protect_new(webview))
         .on_window_event(move |window, event| {
             if matches!(event, WindowEvent::Destroyed) {
-                #[cfg(target_os = "macos")]
-                note_pin::release(window);
                 let _ = update_desktop_visibility(window.app_handle(), window.label(), false);
                 let _ = storage_on_close.send(StorageRequest::WindowClosed(
                     window.app_handle().clone(), window.label().into(),
@@ -1166,8 +1162,6 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.handle().plugin(tauri_nspanel::init())?;
             portable::finish_restore(&data_dir(app.handle())?).map_err(|e| e.to_string())?;
             app.manage(updater::UpdateState::load(data_file(
                 app.handle(),
@@ -1236,8 +1230,6 @@ pub fn run() {
             check_updates,
             quit_app,
             set_window_ghost,
-            #[cfg(target_os = "macos")]
-            note_pin::set_note_pin,
             exit_note_ghost,
             clear_all_ghost,
             list_ghost_notes,

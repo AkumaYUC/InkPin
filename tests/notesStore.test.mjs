@@ -34,17 +34,6 @@ function loadStore(invoke) {
   return load(resolve('src/lib/notesStore.ts'));
 }
 
-test('full-screen pinning is opt-in per note, including libraries saved before the option existed', async () => {
-  const store = loadStore(async () => JSON.stringify({version: 2, notes: {
-    old: {title: 'Old', content: '', alwaysOnTop: true},
-    reference: {title: 'Reference', content: '', alwaysOnTop: true, pinInFullScreen: true},
-  }}));
-  const {notes} = await store.loadNotes();
-  assert.equal(store.createNote().pinInFullScreen, false);
-  assert.equal(notes.old.pinInFullScreen, false);
-  assert.equal(notes.reference.pinInFullScreen, true);
-});
-
 test('snoozing requires notification permission and clearing always remains available', async () => {
   let permission = 'Denied';
   const store = loadStore(async () => permission);

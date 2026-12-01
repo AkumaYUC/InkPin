@@ -7,7 +7,7 @@
   import { isMacPlatform, type NoteTheme } from "$lib/settings";
   import { reveal } from "$lib/motion";
 
-  type NoteViewSettings = { alwaysOnTop: boolean; pinInFullScreen: boolean; opacity: number; theme: NoteTheme; customColor: string };
+  type NoteViewSettings = { alwaysOnTop: boolean; opacity: number; theme: NoteTheme; customColor: string };
   type Props = {
     disabled?: boolean;
     /** True once the native window has been shown, so the pop-in animation is never wasted while hidden. */
@@ -34,7 +34,6 @@
     onTitleChange: (title: string) => void;
     onOpacityChange?: (value: number, commit: boolean) => void;
     onTogglePin: () => void;
-    onToggleFullScreenPin?: () => void;
     onToggleSource: () => void;
     onOpenNotes: () => void;
     onOpenTemplates: () => void;
@@ -66,7 +65,7 @@
     children: import("svelte").Snippet;
   };
   let { disabled = false, revealed = false, glass = false, faded = false, ghost = false, collapsed = false, dockedSide, freeze, opening = false, transitioning = false, title, displayHeading, status, sourceMode, settings,
-    onTitleChange, onOpacityChange, onTogglePin, onToggleFullScreenPin, onToggleSource, onOpenNotes, onOpenTemplates, onCopy, onExport, onPickColor,
+    onTitleChange, onOpacityChange, onTogglePin, onToggleSource, onOpenNotes, onOpenTemplates, onCopy, onExport, onPickColor,
     onDelete, onQuit, onToggleCollapsed = () => {}, onNewNote, onArchive, onReturn, onHover, onReminder, onMoveCompletedBottom, onRolloverTasks, onCompleteAll, onDock, onGhost, locating=false, edgeHint = '', edgeOverflow = 0, taskProgress, reminderDue = false, onStartDrag, onStartResize, children }: Props = $props();
   let visibleStatus = $state(false);
   const statusIsError = $derived(/失败|错误|无法|不能/.test(status));
@@ -231,7 +230,7 @@
           <Minimize2 size={16} />
         </button>
         {#if !collapsed}
-          <Toolbar {sourceMode} opacity={settings.opacity} {onOpacityChange} {onToggleSource} {onOpenNotes} {onToggleFullScreenPin} pinInFullScreen={settings.pinInFullScreen}
+          <Toolbar {sourceMode} opacity={settings.opacity} {onOpacityChange} {onToggleSource} {onOpenNotes}
             {onOpenTemplates} {onCopy} {onExport} {onDelete} {onQuit} {onNewNote} {onArchive} {onReturn} {onReminder} {onMoveCompletedBottom} {onRolloverTasks} {onCompleteAll} {onDock} {onGhost} />
         {/if}
       </div>

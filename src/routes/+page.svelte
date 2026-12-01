@@ -137,7 +137,6 @@
 
   const noteSettings = $derived({
     alwaysOnTop: note.alwaysOnTop,
-    pinInFullScreen: pinned && note.pinInFullScreen === true,
     opacity: note.opacity,
     theme: note.theme,
     customColor: note.customColor,
@@ -194,7 +193,7 @@
     const noteSettingsPromise = listen<PinNote>("note-settings-changed", (event) => {
       if (!ready || event.payload.id !== note.id) return;
       const { theme, customColor, opacity, alwaysOnTop } = event.payload;
-      note = { ...note, theme, customColor, opacity, alwaysOnTop, pinInFullScreen: event.payload.pinInFullScreen === true };
+      note = { ...note, theme, customColor, opacity, alwaysOnTop };
       status = "便签设置已同步";
     });
 
@@ -240,7 +239,7 @@
       const payload = await receiveNoteChange(event.payload);
       if (!payload) return;
       if (payload.id === note.id && ready && payload.op !== 'focus') {
-        if(payload.op==='appearance'&&payload.note){const {theme,customColor,opacity,alwaysOnTop,pinInFullScreen}=payload.note;note={...note,theme,customColor,opacity,alwaysOnTop,pinInFullScreen:pinInFullScreen===true};return;}
+        if(payload.op==='appearance'&&payload.note){const {theme,customColor,opacity,alwaysOnTop}=payload.note;note={...note,theme,customColor,opacity,alwaysOnTop};return;}
         if (!payload.note || payload.note.lifecycle !== 'active' || payload.note.placement !== 'desktop') {
           editor?.flush();
           // Archived, trashed or taken back elsewhere while typing: the note can no longer take
@@ -382,7 +381,7 @@
 
   $effect(() => {
     if (!settingsReady || !ready || isDeleting) return;
-    void setPin(pinned, note.pinInFullScreen).catch(error => { status = `窗口置顶失败：${errorText(error)}`; });
+    void setPin(pinned);
   });
   // Native shadow for "standard"; edge tabs sit flush on the screen edge and keep none.
   let noteShadow = $state<"off" | "light" | "standard">("standard");
@@ -617,18 +616,17 @@
     status = `已套用模板：${template.name}`;
   }
 
-  // Notes that never join full-screen Spaces keep the plain window pin; only a note that
-  // turns the option on (this run) goes through the native panel path, including to turn it off.
-  let nativePin = false;
-  function setPin(pinned: boolean, fullScreen: boolean) {
-    nativePin ||= mac && pinned && fullScreen === true;
-    if (nativePin) return invoke<void>("set_note_pin", { pinned, fullScreen: fullScreen === true });
-    return getCurrentWindow().setAlwaysOnTop(pinned);
+  async function setPin(value: boolean) {
+    try {
+      await getCurrentWindow().setAlwaysOnTop(value);
+    } catch {
+      // Browser preview cannot control a native window.
+    }
   }
 
   async function togglePin() {
     const next = !note.alwaysOnTop;
-    await changeAppearance(next ? { alwaysOnTop: true } : { alwaysOnTop: false, pinInFullScreen: false });
+    await changeAppearance({ alwaysOnTop: next });
     if (note.alwaysOnTop === next) status = next ? "窗口已置顶" : "已取消窗口置顶";
   }
 
@@ -997,7 +995,7 @@
       const [current, monitors] = await Promise.all([readWindowBounds(), availableMonitors()]);
       await setWindowBounds(restoreBounds(note.window, current, normalizeDisplays(monitors, isMacPlatform())), Boolean(note.window.collapsed));
     }
-    await setPin(note.alwaysOnTop, note.pinInFullScreen);
+    await getCurrentWindow().setAlwaysOnTop(note.alwaysOnTop);
   }
 
   async function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
@@ -1122,8 +1120,8 @@
 
   let colorInput = $state<HTMLInputElement>();
   /** Appearance is a note property: optimistic locally, rolled back if the save fails. */
-  async function changeAppearance(patch: Partial<Pick<PinNote, "theme" | "customColor" | "alwaysOnTop" | "pinInFullScreen" | "opacity">>) {
-    const previous = { theme: note.theme, customColor: note.customColor, alwaysOnTop: note.alwaysOnTop, pinInFullScreen: note.pinInFullScreen, opacity: note.opacity };
+  async function changeAppearance(patch: Partial<Pick<PinNote, "theme" | "customColor" | "alwaysOnTop" | "opacity">>) {
+    const previous = { theme: note.theme, customColor: note.customColor, alwaysOnTop: note.alwaysOnTop, opacity: note.opacity };
     const base = { ...note };
     note = { ...note, ...patch };
     try { await noteOperation(base, "appearance", { patch }); }
@@ -1267,7 +1265,6 @@
   onTitleChange={updateTitle}
   onOpacityChange={updateOpacity}
   onTogglePin={togglePin}
-  onToggleFullScreenPin={mac ? () => void changeAppearance({ alwaysOnTop: true, pinInFullScreen: !noteSettings.pinInFullScreen }) : undefined}
   onToggleSource={toggleSource}
   onOpenNotes={openNoteList}
   onOpenTemplates={() => {

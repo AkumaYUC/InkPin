@@ -931,7 +931,7 @@
         if (!editable && n.window.collapsed) resumeEditor(n);
         draft = { ...draft, window: n.window }; if (handoff === payload.id) handoff = ''; void form.syncDock(); return;
       }
-      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, pinInFullScreen: n.pinInFullScreen === true, starredAt: n.starredAt, tags: n.tags }; return; }
+      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, starredAt: n.starredAt, tags: n.tags }; return; }
       if (payload.op === 'reminder') draft = { ...draft, reminder: n.reminder };
       const verdict = classifyChange(payload, { label: 'main', revision: draft.revision, title: draft.title, content: draft.content, lifecycle: draft.lifecycle, placement: draft.placement });
       if (verdict === 'conflict') {
