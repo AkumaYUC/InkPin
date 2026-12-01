@@ -43,7 +43,7 @@
   import { LIST_WIDTH, clampListWidth } from '$lib/centerLayout';
   import type { NoteTheme } from '$lib/settings';
   import { builtInTemplates, type NoteTemplate } from '$lib/templates';
-  import { starredFirst, noQuickFilters, quickFilterCount, tagCounts, highlightParts, matchSnippet, trashDaysLeft, markdownExportContent } from '$lib/library';
+  import { starredFirst, noQuickFilters, quickFilterCount, tagCounts, highlightParts, matchSnippet, trashDaysLeft, markdownExportContent, missingImages } from '$lib/library';
   import VersionDialog from '../../components/VersionDialog.svelte';
   import CenterStats from '../../components/CenterStats.svelte';
   import CommandPalette, { type PaletteCommand } from '../../components/CommandPalette.svelte';
@@ -380,7 +380,12 @@
     status = enabled ? '隐私模式已开启：截屏与共享屏幕时隐藏窗口' : '已关闭隐私防截屏模式';
   }
   async function toggleTaskInNote(noteId: string, expectedRevision: number, item: ChecklistItem) {
-    if (draft?.id === noteId) await persist();
+    if (draft?.id === noteId) {
+      await persist();
+      // Saving the open draft just now bumped the revision the board was showing; the
+      // backend still checks the to-do's line, text and state before ticking it.
+      expectedRevision = Math.max(expectedRevision, (await loadNotes()).notes[noteId]?.revision ?? 0);
+    }
     try {
       await toggleChecklistTask(noteId, expectedRevision, item);
     } catch (error) {
@@ -678,8 +683,8 @@
       const path = await saveDialog({ title: '导出 Markdown', defaultPath: defaultMarkdownFilename(displayTitle(draft.title, draft.content)), filters: [{ name: 'Markdown', extensions: ['md'] }] });
       if (!path) { status = '已取消导出'; return; }
       const target = path.toLowerCase().endsWith('.md') ? path : `${path}.md`;
-      await invoke('write_markdown_file', { path: target, ...markdownExportContent(draft.content) });
-      status = `已导出 ${target.split(/[\\/]/).at(-1)}`;
+      const missing = await invoke<string[]>('write_markdown_file', { path: target, ...markdownExportContent(draft.content) });
+      status = `已导出 ${target.split(/[\\/]/).at(-1)}${missingImages(missing)}`;
     } catch (error) { status = `导出失败：${error}`; }
   }
   function dropRow(id: string, index: number | null, target: Element | null) {

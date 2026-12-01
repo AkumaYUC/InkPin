@@ -11,7 +11,7 @@
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { loadNotes } from '$lib/notesStore';
   import { shortTime } from '$lib/excerpt';
-  import { exportFiles, exportFolderName } from '$lib/library';
+  import { exportFiles, exportFolderName, missingImages } from '$lib/library';
   import IntegrationSettings from './IntegrationSettings.svelte';
   import ChangelogDialog from './ChangelogDialog.svelte';
   import PixelMark from './PixelMark.svelte';
@@ -132,8 +132,9 @@
       const dir = await openDialog({ directory: true, title: '选择导出位置' });
       if (!dir || Array.isArray(dir)) return;
       const files = exportFiles(Object.values((await loadNotes()).notes));
-      exportedPath = await invoke<string>('export_notes', { dir, folder: exportFolderName(), files });
-      exportStatus = `已导出 ${files.length} 张便签（归档的在「归档」文件夹里，回收站不导出）`;
+      const result = await invoke<{ path: string; missing: string[] }>('export_notes', { dir, folder: exportFolderName(), files });
+      exportedPath = result.path;
+      exportStatus = `已导出 ${files.length} 张便签（归档的在「归档」文件夹里，回收站不导出）${missingImages(result.missing)}`;
     } catch (error) { exportStatus = `导出失败：${error}`; }
   }
   const kb = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`;

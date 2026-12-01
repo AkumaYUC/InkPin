@@ -25,7 +25,7 @@
   import TemplateDialog from "../components/TemplateDialog.svelte";
   import WindowChrome from "../components/WindowChrome.svelte";
   import { defaultMarkdownFilename } from "$lib/filename";
-  import { markdownExportContent } from "$lib/library";
+  import { markdownExportContent, missingImages } from "$lib/library";
   import {
     defaultSettings,
     loadSettings,
@@ -617,8 +617,12 @@
     status = `已套用模板：${template.name}`;
   }
 
+  // Notes that never join full-screen Spaces keep the plain window pin; only a note that
+  // turns the option on (this run) goes through the native panel path, including to turn it off.
+  let nativePin = false;
   function setPin(pinned: boolean, fullScreen: boolean) {
-    if (mac) return invoke<void>("set_note_pin", { pinned, fullScreen: fullScreen === true });
+    nativePin ||= mac && pinned && fullScreen === true;
+    if (nativePin) return invoke<void>("set_note_pin", { pinned, fullScreen: fullScreen === true });
     return getCurrentWindow().setAlwaysOnTop(pinned);
   }
 
@@ -730,11 +734,11 @@
       }
 
       const target = path.toLowerCase().endsWith(".md") ? path : `${path}.md`;
-      await invoke("write_markdown_file", {
+      const missing = await invoke<string[]>("write_markdown_file", {
         path: target,
         ...markdownExportContent(note.content),
       });
-      status = `已导出 ${target.split(/[\\/]/).at(-1)}`;
+      status = `已导出 ${target.split(/[\\/]/).at(-1)}${missingImages(missing)}`;
     } catch (error) {
       status = `导出失败：${error}`;
     }
