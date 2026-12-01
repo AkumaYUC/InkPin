@@ -12,6 +12,25 @@ function load(file) {
 const {edgeTarget,edgeLayout,edgeOrder} = load('edgeQueue');
 const display = {scaleFactor:2,workArea:{position:{x:2000,y:40},size:{width:2400,height:400}}};
 const note = (id,order) => ({id,lifecycle:'active',placement:'desktop',window:{collapsed:true,edge:{display:'2000:40',side:'right',order}}});
+test('switching desktop groups frees ten occupied slots for the previously overflowing tab', () => {
+  const screen = { scaleFactor: 1, workArea: { position: { x: 0, y: 0 }, size: { width: 1280, height: 720 } } };
+  const old = Array.from({ length: 10 }, (_, i) => note('old-' + i, i));
+  const target = note('new', 10);
+  const notes = [...old, target];
+  const queue = ids => edgeLayout(notes, [screen], new Set(ids));
+  const all = queue(notes.map(n => n.id));
+  assert.equal(all.get('new').overflow, true);
+  assert.equal(all.get('old-9').extra, 1);
+  const switched = queue(['new']);
+  assert.equal(switched.get('new').overflow, false);
+  assert.equal(switched.get('new').bounds.y, all.get('old-0').bounds.y);
+  assert.equal(switched.size, 1);
+  const restored = queue(old.slice(1).map(n => n.id));
+  assert.equal(restored.has('new'), false);
+  assert.equal(restored.has('old-0'), false, 'a saved hidden member also releases its slot');
+  assert.equal(restored.get('old-1').bounds.y, switched.get('new').bounds.y);
+  assert.equal(queue(notes.map(n => n.id)).get('new').overflow, true, 'show all restores normal overflow');
+});
 test('edge queue uses work area, DPI, stable ordering and overflow',()=>{
   const result = edgeLayout([note('b',200),note('a',100),note('c',300)],[display]);
   assert.equal(result.get('a').bounds.x,4344);

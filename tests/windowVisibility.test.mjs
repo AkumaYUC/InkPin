@@ -35,6 +35,7 @@ function setup() {
       setTimeout(fn, delay) { const id = ++timerId; timers.set(id, { fn, delay, at: now + delay }); return id; },
       clearTimeout(id) { timers.delete(id); },
       require(name) {
+        if (name === '@tauri-apps/api/core') return {};
         if (name === '@tauri-apps/api/window') return { getCurrentWindow: () => ({ label }) };
         if (name === '@tauri-apps/api/event') return {
           async listen(event, handler, options) {

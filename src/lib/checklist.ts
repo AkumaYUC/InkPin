@@ -112,9 +112,16 @@ export function extractOpenTasks(markdown: string): { openMarkdown: string; coun
 
 export type ChecklistItem = { lineIndex: number; checked: boolean; text: string };
 
+export function taskToggleError(error: unknown, retry: string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/VERSION_CONFLICT|TASK_CHANGED/.test(message)) return `待办已更新，${retry}`;
+  if (message.includes('EDITOR_BUSY')) return '便签有未保存的修改，请保存后重试';
+  return `勾选未保存：${message.replace(/^[A-Z_]+:\s*/, '')}`;
+}
+
 /** List all real checklist items (outside fenced code blocks) with their exact 0-based line index. */
 export function listTasks(markdown: string): ChecklistItem[] {
-  const lines = markdown.split('\n');
+  const lines = markdown.split(/\r?\n/);
   let fence = '';
   const items: ChecklistItem[] = [];
   for (let i = 0; i < lines.length; i++) {

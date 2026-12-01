@@ -2,6 +2,8 @@
 //! export of every note as Markdown files, and hiding windows from screen capture.
 use crate::{atomic_write, data_dir, data_file, notes, NotesFileLock};
 use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
@@ -45,48 +47,83 @@ pub fn surplus(mut names: Vec<String>) -> Vec<String> {
 }
 
 fn folder(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = data_dir(app)?.join("backups");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建备份目录：{e}"))?;
+    backup_dir(&data_dir(app)?)
+}
+
+fn backup_dir(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("backups");
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建备份目录：{e}"))?;
     Ok(dir)
 }
 
-fn names(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .filter(|n| parse_name(n).is_some())
-                .collect()
-        })
-        .unwrap_or_default()
+fn names(dir: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("无法读取备份目录：{e}"))? {
+        let entry = entry.map_err(|e| format!("无法读取备份目录：{e}"))?;
+        if let Ok(name) = entry.file_name().into_string() {
+            if parse_name(&name).is_some() { names.push(name); }
+        }
+    }
+    Ok(names)
 }
 
 /// Copy `notes.json` unless an unchanged or recent (`force`: identical only) copy exists.
 /// Must be called with the notes lock held. Returns the new file name.
 fn snapshot(app: &AppHandle, force: bool, suffix: &str) -> Result<Option<String>, String> {
-    let Some(bytes) = notes::snapshot_bytes(&data_dir(app)?)? else {
+    let root = data_dir(app)?;
+    let Some(bytes) = notes::snapshot_bytes(&root)? else {
         return Ok(None);
     };
+    save_snapshot(&root, bytes, force, suffix)
+}
+
+fn save_snapshot(root: &Path, bytes: Vec<u8>, force: bool, suffix: &str) -> Result<Option<String>, String> {
     let raw = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let dir = folder(app)?;
-    let mut existing = names(&dir);
+    let dir = backup_dir(root)?;
+    let mut existing = names(&dir)?;
     existing.sort_by_key(|n| parse_name(n).map_or(0, |(at, _)| at));
-    let now = notes::now();
+    let mut now = notes::now();
     if let Some(newest) = existing.last() {
         let at = parse_name(newest).map_or(0, |(at, _)| at);
         if suffix.is_empty() && !force && now.saturating_sub(at) < DAILY {
             return Ok(None);
         }
-        if suffix.is_empty() && std::fs::read_to_string(dir.join(newest)).is_ok_and(|old| old == raw) {
+        let path = dir.join(newest);
+        if suffix.is_empty() && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && fs::read_to_string(&path).is_ok_and(|old| old == raw) {
+            if force {
+                // Existing files may predate our synced writes.
+                fs::OpenOptions::new().read(true).write(cfg!(windows)).open(&path)
+                    .and_then(|f| f.sync_all()).map_err(|e| format!("无法确认备份已保存：{e}"))?;
+            }
             return Ok(None);
+        }
+        if now <= at {
+            now = at.checked_add(1).ok_or("备份时间无效")?;
         }
     }
     let name = format!("notes-{now}{suffix}.json");
     atomic_write(dir.join(&name), raw)?;
-    for old in surplus(names(&dir)) {
+    existing.push(name.clone());
+    for old in surplus(existing) {
         let _ = std::fs::remove_file(dir.join(old));
     }
     Ok(Some(name))
+}
+
+// The caller still holds the notes lock. Only byte-identical snapshots may
+// satisfy a pending purge; the daily time limit does not apply.
+pub(crate) fn snapshot_before_purge(root: &Path) -> Result<(), String> {
+    let bytes = notes::snapshot_bytes(root)?.ok_or("回收站清理前未找到便签库")?;
+    let mut file: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    notes::normalize(&mut file)?;
+    save_snapshot(root, bytes, true, "")?;
+    #[cfg(unix)]
+    for directory in [root.join("backups"), root.to_owned()] {
+        fs::File::open(directory).and_then(|dir| dir.sync_all())
+            .map_err(|e| format!("无法确认备份目录已保存：{e}"))?;
+    }
+    Ok(())
 }
 
 /// Hourly check; a copy is made at most once every 20 hours and only when something changed.
@@ -98,12 +135,15 @@ pub fn start(app: AppHandle) {
                 let state = app.state::<NotesFileLock>();
                 let guard = state.0.lock();
                 if guard.is_ok() {
-                    let _ = snapshot(&app, false, "");
+                    if let Err(error) = snapshot(&app, false, "") {
+                        eprintln!("自动备份：{error}");
+                    }
                 }
                 drop(guard);
             }
-            // After the backup, so whatever is emptied from the trash is still in it.
-            let _ = notes::empty_expired_trash(&app);
+            if let Err(error) = notes::empty_expired_trash(&app) {
+                eprintln!("自动清理回收站：{error}");
+            }
             if let Err(error) = crate::external_backup::scheduled(app.clone()).await {
                 eprintln!("自动完整备份：{error}");
             }
@@ -123,7 +163,7 @@ pub fn backup_now(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 pub fn list_backups(app: AppHandle) -> Result<Value, String> {
     let dir = folder(&app)?;
-    let mut list: Vec<Value> = names(&dir)
+    let mut list: Vec<Value> = names(&dir)?
         .into_iter()
         .filter_map(|name| {
             let (at, restore) = parse_name(&name)?;
@@ -179,31 +219,45 @@ fn safe_relative(path: &str) -> Option<PathBuf> {
     ok.then(|| rel.to_path_buf())
 }
 
+#[derive(serde::Deserialize)]
+pub struct MarkdownFile {
+    path: String,
+    content: String,
+    assets: Vec<String>,
+}
+
 /// Write the Markdown files the center prepared into a new folder inside `dir`,
 /// copying any local `assets/<file>` images referenced by the notes alongside them.
 #[tauri::command]
-pub fn export_notes(app: AppHandle, dir: String, folder: String, files: Vec<Value>) -> Result<String, String> {
-    let name = safe_relative(&folder)
+pub fn export_notes(app: AppHandle, dir: String, folder: String, files: Vec<MarkdownFile>) -> Result<String, String> {
+    let base = export_markdown_folder(&data_dir(&app)?, Path::new(&dir), &folder, &files)?;
+    Ok(base.to_string_lossy().to_string())
+}
+
+fn export_markdown_folder(root: &Path, dir: &Path, folder: &str, files: &[MarkdownFile]) -> Result<PathBuf, String> {
+    let name = safe_relative(folder)
         .filter(|p| p.components().count() == 1)
         .ok_or("导出文件夹名无效")?;
-    let base = PathBuf::from(dir).join(name);
-    std::fs::create_dir(&base).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
-    for file in files {
-        let rel = file["path"].as_str().and_then(safe_relative).ok_or("导出文件名无效")?;
-        let target = base.join(rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建文件夹：{e}"))?;
-        }
-        let body = file["content"].as_str().unwrap_or("");
-        use std::io::Write;
-        std::fs::File::create_new(&target)
-            .and_then(|mut f| f.write_all(body.as_bytes()))
-            .map_err(|e| format!("无法写入 {}：{e}", target.display()))?;
-        if let Some(parent) = target.parent() {
-            copy_referenced_assets(&app, body, parent);
-        }
+    let base = dir.join(name);
+    if base.try_exists().map_err(|e| e.to_string())? {
+        return Err("导出文件夹已存在".into());
     }
-    Ok(base.to_string_lossy().to_string())
+    let stage = tempfile::tempdir_in(dir).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
+    for file in files {
+        let rel = safe_relative(&file.path).ok_or("导出文件名无效")?;
+        let target = stage.path().join(rel);
+        let parent = target.parent().ok_or("导出文件名无效")?;
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建文件夹：{e}"))?;
+        fs::File::create_new(&target)
+            .and_then(|mut f| { f.write_all(file.content.as_bytes())?; f.sync_all() })
+            .map_err(|e| format!("无法写入 {}：{e}", target.display()))?;
+        copy_referenced_assets(root, &file.assets, parent)?;
+    }
+    if base.try_exists().map_err(|e| e.to_string())? {
+        return Err("导出文件夹已存在".into());
+    }
+    fs::rename(stage.path(), &base).map_err(|e| format!("无法保存导出文件夹：{e}"))?;
+    Ok(base)
 }
 
 pub fn asset_mime(name: &str) -> Option<&'static str> {
@@ -249,22 +303,74 @@ pub fn extract_asset_names(markdown: &str) -> Vec<String> {
     names
 }
 
-pub fn copy_referenced_assets(app: &AppHandle, markdown: &str, target_dir: &Path) {
-    let names = extract_asset_names(markdown);
+pub fn export_markdown(root: &Path, path: &Path, body: &str, assets: &[String]) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("导出位置不是普通文件".into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("无法检查导出位置：{e}")),
+        _ => {}
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("无法创建导出文件：{e}"))?;
+    staged.write_all(body.as_bytes()).and_then(|()| staged.as_file().sync_all())
+        .map_err(|e| format!("无法写入便签：{e}"))?;
+    copy_referenced_assets(root, assets, parent)?;
+    staged.persist(path).map_err(|e| format!("无法保存便签：{e}"))?;
+    Ok(())
+}
+
+fn existing_asset(target: &Path, bytes: &[u8]) -> Result<bool, String> {
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("无法检查附件 {}：{e}", target.display())),
+    };
+    if metadata.is_file() && metadata.len() == bytes.len() as u64
+        && fs::read(target).map_err(|e| format!("无法读取已有附件 {}：{e}", target.display()))? == bytes
+    {
+        return Ok(true);
+    }
+    Err(format!("导出位置已有不同的附件 {}", target.display()))
+}
+
+fn copy_referenced_assets(root: &Path, names: &[String], target_dir: &Path) -> Result<(), String> {
     if names.is_empty() {
-        return;
+        return Ok(());
     }
     let dest_dir = target_dir.join("assets");
+    let mut pending = Vec::new();
     for name in names {
-        if let Some((src, _)) = resolve_asset_file(app, &name) {
-            if std::fs::create_dir_all(&dest_dir).is_ok() {
-                let dst = dest_dir.join(&name);
-                if !dst.exists() {
-                    let _ = std::fs::copy(src, dst);
-                }
+        let clean = safe_relative(name).filter(|p| p.file_name() == Some(p.as_os_str()))
+            .ok_or_else(|| format!("附件路径无效：{name}"))?;
+        if asset_mime(name).is_none() { return Err(format!("不支持的图片附件：{name}")); }
+        let source = root.join("assets").join(&clean);
+        if !fs::symlink_metadata(&source).map_err(|e| format!("无法读取附件 {name}：{e}"))?.is_file() {
+            return Err(format!("附件不是普通文件：{name}"));
+        }
+        let bytes = fs::read(source).map_err(|e| format!("无法读取附件 {name}：{e}"))?;
+        let target = dest_dir.join(clean);
+        if existing_asset(&target, &bytes)? { continue; }
+        let mut staged = tempfile::NamedTempFile::new_in(target_dir)
+            .map_err(|e| format!("无法创建附件 {name}：{e}"))?;
+        staged.write_all(&bytes).and_then(|()| staged.as_file().sync_all())
+            .map_err(|e| format!("无法复制附件 {name}：{e}"))?;
+        pending.push((staged, target));
+    }
+    fs::create_dir_all(&dest_dir).map_err(|e| format!("无法创建附件目录：{e}"))?;
+    if !fs::symlink_metadata(&dest_dir).is_ok_and(|m| m.is_dir()) {
+        return Err("导出位置的附件目录无效".into());
+    }
+    // Each published file is complete. A retry can reuse it if a later publish fails.
+    for (staged, target) in pending {
+        if let Err(error) = staged.persist_noclobber(&target) {
+            // Another export or a case-insensitive alias may have published it first.
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                let bytes = fs::read(error.file.path()).map_err(|e| format!("无法读取暂存附件：{e}"))?;
+                if existing_asset(&target, &bytes)? { continue; }
             }
+            return Err(format!("无法保存附件 {}：{error}", target.display()));
         }
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -288,7 +394,6 @@ pub fn save_note_image(app: AppHandle, ext: String, bytes: Vec<u8>) -> Result<St
     let filename = format!("{}.{normalized}", uuid::Uuid::new_v4());
     let path = dir.join(&filename);
     // Publish a complete image so concurrent backup cannot capture a partial file.
-    use std::io::Write;
     let mut pending = tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("无法保存图片：{e}"))?;
     pending.write_all(&bytes).and_then(|()| pending.as_file().sync_all()).map_err(|e| format!("无法保存图片：{e}"))?;
     pending.persist_noclobber(&path).map_err(|e| format!("无法保存图片：{e}"))?;
@@ -369,5 +474,69 @@ mod tests {
             extract_asset_names(md),
             vec!["abc-123.png".to_string(), "shot_2.webp".to_string()]
         );
+    }
+
+    #[test]
+    fn markdown_export_preserves_existing_files_on_missing_or_blocked_assets() {
+        use std::fs;
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let path = dest.path().join("note.md");
+        let body = "![ok](assets/ok.png) ![missing](assets/missing.png)";
+        fs::write(&path, "old note").unwrap();
+        fs::create_dir(source.path().join("assets")).unwrap();
+        fs::write(source.path().join("assets/ok.png"), "ok").unwrap();
+        let error = export_markdown(source.path(), &path, body, &["ok.png".into(), "missing.png".into()]).unwrap_err();
+        assert!(error.contains("missing.png"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old note");
+        assert!(!dest.path().join("assets/ok.png").exists());
+        let assets = dest.path().join("assets");
+        if assets.is_dir() { fs::remove_dir(&assets).unwrap(); }
+        fs::write(&assets, "keep").unwrap();
+        assert!(export_markdown(source.path(), &path, "![ok](assets/ok.png)", &["ok.png".into()]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old note");
+        assert_eq!(fs::read_to_string(&assets).unwrap(), "keep");
+        fs::remove_file(&assets).unwrap();
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join("ok.png"), "unrelated").unwrap();
+        assert!(export_markdown(source.path(), &path, "![ok](assets/ok.png)", &["ok.png".into()]).is_err());
+        assert_eq!(fs::read_to_string(assets.join("ok.png")).unwrap(), "unrelated");
+        fs::write(assets.join("ok.png"), "ok").unwrap();
+        export_markdown(source.path(), &path, "![ok](assets/ok.png)", &["ok.png".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "![ok](assets/ok.png)");
+        fs::remove_file(assets.join("ok.png")).unwrap();
+        export_markdown(source.path(), &path, "两处引用", &["ok.png".into(), "ok.png".into()]).unwrap();
+        assert_eq!(fs::read_to_string(assets.join("ok.png")).unwrap(), "ok");
+    }
+
+    #[test]
+    fn bulk_export_publishes_a_complete_folder_and_can_retry_the_same_name() {
+        use std::fs;
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let files = [
+            MarkdownFile { path: "one.md".into(), content: "![remote](https://example.org/assets/remote.png)".into(), assets: vec![] },
+            MarkdownFile { path: "归档/two.md".into(), content: "![local](assets/img.png)".into(), assets: vec!["img.png".into()] },
+        ];
+        let export = || export_markdown_folder(source.path(), dest.path(), "export", &files);
+        let error = export().unwrap_err();
+        assert!(error.contains("img.png"), "{error}");
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+        fs::create_dir(source.path().join("assets")).unwrap();
+        fs::write(source.path().join("assets/img.png"), "png").unwrap();
+        let saved = export().unwrap();
+        assert_eq!(fs::read_to_string(saved.join("归档/assets/img.png")).unwrap(), "png");
+        assert_eq!(fs::read_to_string(saved.join("one.md")).unwrap(), files[0].content);
+        assert!(export().is_err());
+    }
+
+    #[test]
+    fn markdown_with_only_image_examples_needs_no_attachments() {
+        let source = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let body = "```markdown\n![example](assets/demo.png)\n```";
+        let target = dest.path().join("code.md");
+        export_markdown(source.path(), &target, body, &[]).unwrap();
+        assert_eq!(fs::read_to_string(target).unwrap(), body);
     }
 }

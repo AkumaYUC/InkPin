@@ -16,6 +16,7 @@ const esm = (file) => ts.transpileModule(readFileSync(`src/lib/${file}`, 'utf8')
 }).outputText.replace(/from '\.\/(\w+)'/g, "from './$1.mjs'");
 for (const name of ['windowGeometry', 'edgeQueue', 'centerLayout']) writeFileSync(`${out}/${name}.mjs`, esm(`${name}.ts`));
 writeFileSync(`${out}/notesStore.mjs`, 'export {};');
+writeFileSync(`${out}/windowVisibility.mjs`, 'export const shownDesktopNotes = async () => new Set();');
 writeFileSync(`${out}/settings.mjs`, 'export const isMacPlatform = () => true;');
 writeFileSync(`${out}/nativeMotion.mjs`, `
 export const canAnimateWindow = () => true;

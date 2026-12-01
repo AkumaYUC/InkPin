@@ -1,6 +1,7 @@
 import { perfCount } from "./perf";
 import { invoke } from "@tauri-apps/api/core";
 import { defaultContent, defaultTitle } from "./defaultNote";
+import type { ChecklistItem } from "./checklist";
 import { defaultSettings, type NoteTheme } from "./settings";
 
 export type NoteWindowState = {
@@ -50,6 +51,7 @@ export type PinNote = {
   customColor: string;
   opacity: number;
   alwaysOnTop: boolean;
+  pinInFullScreen: boolean;
   window: NoteWindowState;
   createdAt: number;
   updatedAt: number;
@@ -167,7 +169,8 @@ export function classifyChange(change: NoteChange, local: { label: string; revis
   if (!remote || metadataOps.has(change.op)) return 'apply';
   // The editor's copy can lag behind this window's own confirmed saves.
   if (remote.revision <= Math.max(local.revision, revisions.get(change.id) ?? 0)) return 'ignore';
-  if (change.by === local.label) {
+  // The board shares the center's window label but writes independently of its editor.
+  if (change.by === local.label && change.op !== 'toggleTask') {
     if (change.op === 'save') return 'ignore';
     adoptRevision(change.id, remote.revision); return 'apply'; // this window's own action
   }
@@ -251,6 +254,13 @@ export async function applyNoteChange(change: Pick<NoteChange, "id" | "note">) {
   else if (!known || known.revision <= change.note.revision) file.notes[change.id] = change.note;
 }
 
+export async function toggleChecklistTask(id: string, expectedRevision: number, task: ChecklistItem) {
+  const note = await invoke<PinNote>("note_operation", { request: { id, op: "toggleTask", expectedRevision, task } });
+  // The editor adopts the revision after classifying the broadcast against any input typed in flight.
+  await applyNoteChange({ id, note });
+  return note;
+}
+
 export async function noteOperation(note: PinNote, op: string, extra: Record<string, unknown> = {}) {
   const result = await invoke<PinNote | null>("note_operation", { request: {
     id: note.id, op, expectedRevision: Math.max(revisions.get(note.id) ?? 0, note.revision), ...extra,
@@ -259,7 +269,9 @@ export async function noteOperation(note: PinNote, op: string, extra: Record<str
   if (result) {
     if(op==='appearance') {
       const {theme,customColor,opacity,alwaysOnTop,starredAt,tags}=result;
-      Object.assign(note,{theme,customColor,opacity,alwaysOnTop,starredAt,tags});
+      Object.assign(note,{theme,customColor,opacity,alwaysOnTop,pinInFullScreen:result.pinInFullScreen === true,starredAt,tags});
+    } else if (op === 'window') {
+      note.window = result.window;
     } else { revisions.set(note.id, result.revision); Object.assign(note, result); }
   }
   return result;
@@ -320,6 +332,7 @@ export function createNote(seed: Partial<PinNote> = {}): PinNote {
     customColor: seed.customColor ?? defaultSettings.defaultNote.customColor,
     opacity: seed.opacity ?? defaultSettings.defaultNote.opacity,
     alwaysOnTop: seed.alwaysOnTop ?? defaultSettings.defaultNote.alwaysOnTop,
+    pinInFullScreen: seed.pinInFullScreen === true,
     window: { ...defaultWindow, ...seed.window },
     createdAt: seed.createdAt ?? now,
     updatedAt: seed.updatedAt ?? now,
@@ -412,7 +425,11 @@ async function saveOne(id: string) {
     }
     throw error;
   }
-  if (result) { revisions.set(id, result.revision); void applyNoteChange({ id, note: result }); }
+  if (result) {
+    // A geometry write can observe another window's newer body before the editor receives it.
+    if (op !== "window") revisions.set(id, result.revision);
+    void applyNoteChange({ id, note: result });
+  }
   // A newer draft may have arrived while the native write was in flight.
   if (pendingNotes.get(id) === note) { pendingNotes.delete(id); scopes.delete(id); pendingGen.delete(id); }
   // Clean only up to the edits this text contained; later typing stays protected.

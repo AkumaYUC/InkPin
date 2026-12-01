@@ -66,3 +66,8 @@ test('extractCodeBlocks collects fenced blocks with language labels', () => {
     { lang: 'bash', code: 'echo hi' },
   ]);
 });
+
+test('tasks in imported CRLF Markdown appear at their original line index', () => {
+  const md = '# 清单\r\n  12)\t[ ]  核对 [x] 项\t\r\n- [ ] 其他';
+  assert.deepEqual(JSON.parse(JSON.stringify(exports.listTasks(md)))[0], { lineIndex: 1, checked: false, text: '核对 [x] 项' });
+});

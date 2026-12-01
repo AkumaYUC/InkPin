@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { loadNotes } from './notesStore';
 import { findNoteWindow, openNoteWindow } from './noteWindows';
-import { requestWindowVisibility } from './windowVisibility';
+import { requestWindowVisibility, shownDesktopNotes } from './windowVisibility';
 import { arrangeDesktopBounds, type Display } from './windowGeometry';
 
 // Center-window commands that act on desktop note windows. Each returns the status to show.
@@ -56,11 +56,15 @@ let visibility = Promise.resolve();
 export function toggleDesktopNotes(onError: (message: string) => void) {
   visibility = visibility.then(async () => {
     const all = await desktopNotes();
-    const windows = await Promise.all(all.map(n => findNoteWindow(n.id)));
-    const shown = await Promise.all(windows.map(async w => w && await w.isVisible() ? w : null));
-    if (shown.some(Boolean)) await Promise.all(shown.map(w => w ? requestWindowVisibility(w.label, false) : Promise.resolve()));
+    const shown = await shownDesktopNotes();
+    const participating = all.filter(n => shown.has(n.id));
+    if (participating.length) await Promise.all(participating.map(async n => {
+      const win = await findNoteWindow(n.id);
+      if (win) await requestWindowVisibility(win.label, false);
+    }));
     else for (const note of all) await openNoteWindow(note);
   }).catch(e => onError(String(e)));
+  return visibility;
 }
 
 export async function exitGhost(id: string) {

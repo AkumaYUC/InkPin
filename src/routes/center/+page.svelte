@@ -20,7 +20,7 @@
   import { openNoteWindow, findNoteWindow } from '$lib/noteWindows';
   import { openQuickCapture } from '$lib/quickWindow';
   import { requestWindowVisibility } from '$lib/windowVisibility';
-  import { loadSettings, saveSettings, isMacPlatform } from '$lib/settings';
+  import { loadSettings, saveSettings, isMacPlatform, shortcutLabel } from '$lib/settings';
   import { registerGlobalShortcuts, unregisterGlobalShortcuts } from '$lib/shortcuts';
   import CenterSettings from '../../components/CenterSettings.svelte';
   import { onAppearance, applyAppearance, applyWindowGlass, effectiveGlass } from '$lib/theme';
@@ -33,7 +33,8 @@
   import { createQuitGuard } from '$lib/quitGuard';
   import ReminderDialog from '../../components/ReminderDialog.svelte';
   import { checkReminderPermission, isDue, reminderFeedback } from '$lib/notesStore';
-  import { checklistProgress, extractOpenTasks, moveCompletedToBottom, toggleTaskAtLine } from '$lib/checklist';
+  import { checklistProgress, extractOpenTasks, moveCompletedToBottom, type ChecklistItem } from '$lib/checklist';
+  import { toggleChecklistTask } from '$lib/notesStore';
   import NoteColorPicker from '../../components/NoteColorPicker.svelte';
   import { noteBackground, noteTint, noteDot, noteAccent, displayTitle } from '$lib/noteAppearance';
   import { shortTime, listTime } from '$lib/excerpt';
@@ -42,7 +43,7 @@
   import { LIST_WIDTH, clampListWidth } from '$lib/centerLayout';
   import type { NoteTheme } from '$lib/settings';
   import { builtInTemplates, type NoteTemplate } from '$lib/templates';
-  import { starredFirst, noQuickFilters, quickFilterCount, tagCounts, highlightParts, matchSnippet, trashDaysLeft } from '$lib/library';
+  import { starredFirst, noQuickFilters, quickFilterCount, tagCounts, highlightParts, matchSnippet, trashDaysLeft, markdownExportContent } from '$lib/library';
   import VersionDialog from '../../components/VersionDialog.svelte';
   import CenterStats from '../../components/CenterStats.svelte';
   import CommandPalette, { type PaletteCommand } from '../../components/CommandPalette.svelte';
@@ -378,22 +379,18 @@
     } catch (e) { status = `隐私模式未保存：${errorText(e)}`; return; }
     status = enabled ? '隐私模式已开启：截屏与共享屏幕时隐藏窗口' : '已关闭隐私防截屏模式';
   }
-  async function toggleTaskInNote(noteId: string, lineIndex: number): Promise<boolean> {
+  async function toggleTaskInNote(noteId: string, expectedRevision: number, item: ChecklistItem) {
     if (draft?.id === noteId) await persist();
-    const fresh = (await loadNotes()).notes[noteId];
-    if (!fresh || fresh.lifecycle !== 'active') return false;
-    const nextContent = toggleTaskAtLine(fresh.content, lineIndex);
-    if (nextContent === fresh.content) return false;
-    const updated = await noteOperation(fresh, 'save', {
-      expectedRevision: fresh.revision,
-      patch: { title: fresh.title, content: nextContent },
-    });
-    if (draft?.id === noteId && updated) {
-      draft = structuredClone(updated);
-      revision++;
+    try {
+      await toggleChecklistTask(noteId, expectedRevision, item);
+    } catch (error) {
+      if (/VERSION_CONFLICT|TASK_CHANGED|NOT_FOUND/.test(String(error))) {
+        await loadNotes();
+        await refresh();
+      }
+      throw error;
     }
     await refresh();
-    return true;
   }
   function handleBrowserDragOver(e: DragEvent) {
     if (e.dataTransfer?.types.includes('Files')) {
@@ -551,6 +548,7 @@
     status = op === 'purge' ? '已永久删除' : op === 'trash' ? '已移到回收站' : op === 'archive' ? '已归档' : '已恢复到中心';
   }
   async function duplicateNote(id: string) {
+    if (draft?.id === id) await persist();
     const source = (await loadNotes()).notes[id];
     if (!source) return;
     const copy = createNote({
@@ -568,13 +566,13 @@
     status = '已复制为新便签';
   }
   async function copyNoteMarkdown(id: string) {
-    const source = draft?.id === id ? draft : notes.find(n => n.id === id);
-    if (!source) return;
-    if (draft?.id === id) editor?.flush();
     try {
+      if (draft?.id === id && editable) { ime.assertReady(); editor?.flush(); }
+      const source = draft?.id === id ? draft : notes.find(n => n.id === id);
+      if (!source) return;
       await navigator.clipboard.writeText(source.content);
       status = '已复制 Markdown 正文';
-    } catch { status = '复制失败，请检查剪贴板权限'; }
+    } catch (e) { status = e instanceof CompositionPendingError ? e.message : '复制失败，请检查剪贴板权限'; }
   }
   function tomorrowMorning() {
     const d = new Date();
@@ -680,7 +678,7 @@
       const path = await saveDialog({ title: '导出 Markdown', defaultPath: defaultMarkdownFilename(displayTitle(draft.title, draft.content)), filters: [{ name: 'Markdown', extensions: ['md'] }] });
       if (!path) { status = '已取消导出'; return; }
       const target = path.toLowerCase().endsWith('.md') ? path : `${path}.md`;
-      await invoke('write_markdown_file', { path: target, content: draft.content });
+      await invoke('write_markdown_file', { path: target, ...markdownExportContent(draft.content) });
       status = `已导出 ${target.split(/[\\/]/).at(-1)}`;
     } catch (error) { status = `导出失败：${error}`; }
   }
@@ -769,6 +767,7 @@
 
   // ---- Center window form: normal window ⇄ edge handle or strip. ----
   const mac = isMacPlatform();
+  let appSettings = $state.raw<AppSettings>(structuredClone(defaultSettings));
   let width = $state(960);
   let dark = $state(false);
   const draftAccent = $derived(draft ? noteAccent(draft.theme, draft.customColor, dark) : undefined);
@@ -779,7 +778,7 @@
   const paletteCommands = $derived<PaletteCommand[]>([
     { id: 'shortcuts', label: '查看全部快捷键', keywords: 'shortcut keyboard kuaijiejian', icon: Keyboard, run: () => void openSettings('shortcuts') },
     ...groupCommands,
-    { id: 'quick', label: '唤起快速速记条（HUD）', hint: `${mac ? '⌘⌥Space' : 'Alt+Shift+Space'}`, keywords: 'quick capture hud suji', icon: Zap, run: () => void openQuickCapture() },
+    { id: 'quick', label: '唤起快速速记条（HUD）', hint: shortcutLabel(appSettings.shortcuts.quickCapture), keywords: 'quick capture hud suji', icon: Zap, run: () => void openQuickCapture() },
     { id: 'new', label: '新建空白便签', hint: `${mac ? '⌘' : 'Ctrl+'}N`, keywords: 'new create xinjian', icon: Plus, run: () => run(() => create()) },
     { id: 'clipboard', label: '从剪贴板新建便签', keywords: 'clipboard paste jianqieban', icon: ClipboardPaste, run: () => run(createFromClipboard) },
     { id: 'todos', label: '打开跨便签待办汇总', hint: totalOpenTodos ? `${totalOpenTodos} 项未完成` : undefined, keywords: 'todo checklist daiban', icon: ListTodo, run: () => { settingsOpen = false; statsOpen = false; todoBoardOpen = true; } },
@@ -810,7 +809,6 @@
     void applyWindowGlass(glass);
   });
 
-  let appSettings: AppSettings = structuredClone(defaultSettings);
   let trashDays = $state<number>(defaultSettings.trashDays);
   let settingsOpen = $state(false);
   let shortcutStatus = $state('');
@@ -928,7 +926,7 @@
         if (!editable && n.window.collapsed) resumeEditor(n);
         draft = { ...draft, window: n.window }; if (handoff === payload.id) handoff = ''; void form.syncDock(); return;
       }
-      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, starredAt: n.starredAt, tags: n.tags }; return; }
+      if (payload.op === 'appearance') { draft = { ...draft, theme: n.theme, customColor: n.customColor, opacity: n.opacity, alwaysOnTop: n.alwaysOnTop, pinInFullScreen: n.pinInFullScreen === true, starredAt: n.starredAt, tags: n.tags }; return; }
       if (payload.op === 'reminder') draft = { ...draft, reminder: n.reminder };
       const verdict = classifyChange(payload, { label: 'main', revision: draft.revision, title: draft.title, content: draft.content, lifecycle: draft.lifecycle, placement: draft.placement });
       if (verdict === 'conflict') {
@@ -1013,6 +1011,7 @@
     });
     const agentOpen = listen<{ id: string }>('agent-open-note', e => void run(async () => { await persist(); const n = (await loadNotes()).notes[e.payload.id]; await openNoteWindow(n); if (draft?.id === n.id) await select(n.id, true); }));
     const toggle = listen('toggle-notes-visibility-requested', toggleDesktop);
+    const desktopVisibility = listen('desktop-visibility-changed', () => void form.relayoutHandle());
     const settings = listen('open-settings-requested', () => void openSettings());
     const settingsChanged = listen<AppSettings>('settings-changed', async ({ payload }) => {
       const before = JSON.stringify(appSettings.shortcuts);
@@ -1039,6 +1038,7 @@
     const cancelled = listen<number>('quit-save-cancelled', e => { if (quitGuard.cancel(e.payload)) document.body.inert = false; });
     const failed = listen<number>('quit-save-failed', e => { if (quitGuard.cancel(e.payload)) document.body.inert = false; });
     return () => {
+      desktopVisibility.then(fn => fn());
       [changes, newNote, clipboardNote, dockAll, arrangeAll, privacyToggle, quickCaptureEvent, ghostChanged, trayOpen, toggle, settings, settingsChanged, close, quit, cancelled, failed, reminder, reminderError, agentOpen, release, dockHello, dockAction, focus, moved, resized, dragDrop].forEach(p => p.then(f => f()));
       void unregisterGlobalShortcuts(); clearTimeout(handoffTimer); clearInterval(displayTimer); clearInterval(clockTimer);
       window.removeEventListener('blur', staleHover); window.removeEventListener('pointermove', freshHover);

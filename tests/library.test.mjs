@@ -3,14 +3,27 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 const load = (file, context = {}) => {
   const exports = {};
-  runInNewContext(ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, Date, ...context });
+  runInNewContext(ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, Date, ...context });
   return exports;
 };
 const filename = load('src/lib/filename.ts');
-const lib = load('src/lib/library.ts', { require: () => filename });
+const lib = load('src/lib/library.ts', { require: name => name === './filename' ? filename : { fromMarkdown } });
 const plain = value => JSON.parse(JSON.stringify(value));
+
+test('single and bulk Markdown exports collect only actual local attachment links', () => {
+  const example = 'assets/prose.png and `![inline](assets/inline.png)`\n\n```md\n![example](assets/demo.png)\n```';
+  const content = example + '\n\n![real][photo] and ![inline](assets/inline-real.png) and [download](./assets/other.jpg)\n\n' +
+    '[photo]: assets/real.png\n[unused]: assets/unused.png\n\n![remote](https://example.org/assets/remote.png)';
+  const single = lib.markdownExportContent(content);
+  assert.equal(single.content, content);
+  assert.deepEqual(plain(single.assets).sort(), ['inline-real.png', 'other.jpg', 'real.png']);
+  assert.deepEqual(plain(lib.markdownExportContent(example).assets), []);
+  const bulk = lib.exportFiles([{ title: '例子', lifecycle: 'archived', content: example }, { title: '正文', lifecycle: 'active', content }]);
+  assert.deepEqual(plain(bulk.map(f => f.assets.sort())), [[], ['inline-real.png', 'other.jpg', 'real.png']]);
+});
 
 test('starred notes come first and keep their order', () => {
   const list = [{ id: 'a' }, { id: 'b', starredAt: 5 }, { id: 'c' }, { id: 'd', starredAt: 9 }];

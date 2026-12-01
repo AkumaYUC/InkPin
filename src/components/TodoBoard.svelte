@@ -1,14 +1,14 @@
 <script lang="ts">
   import { ArrowLeft, ListTodo, Monitor, ArrowUpRight } from 'lucide-svelte';
   import { overlay } from '$lib/motion';
-  import { listTasks, type ChecklistItem } from '$lib/checklist';
+  import { listTasks, taskToggleError, type ChecklistItem } from '$lib/checklist';
   import { displayTitle, noteDot } from '$lib/noteAppearance';
   import { tick, tintedConfetti } from '$lib/celebrate';
   import type { PinNote } from '$lib/notesStore';
 
   type Props = {
     notes: PinNote[];
-    onToggleTask: (noteId: string, lineIndex: number) => Promise<boolean>;
+    onToggleTask: (noteId: string, revision: number, item: ChecklistItem) => Promise<void>;
     onOpenNote: (noteId: string) => void;
     onClose: () => void;
   };
@@ -16,6 +16,7 @@
 
   let onlyOpen = $state(true);
   let toggling = $state('');
+  let error = $state('');
 
   type Group = {
     note: PinNote;
@@ -57,11 +58,12 @@
     const key = `${group.note.id}:${item.lineIndex}`;
     if (toggling) return;
     toggling = key;
+    error = '';
     const row = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     const finishingGroup = !item.checked && group.openCount === 1;
     try {
-      const ok = await onToggleTask(group.note.id, item.lineIndex);
-      if (ok && !item.checked && row) {
+      await onToggleTask(group.note.id, group.note.revision, item);
+      if (!item.checked && row) {
         const accent = noteDot(group.note.theme, group.note.customColor);
         tick(row, accent);
         if (finishingGroup) {
@@ -69,6 +71,8 @@
           tintedConfetti(r.left + 12, r.top + 10, accent);
         }
       }
+    } catch (cause) {
+      error = taskToggleError(cause, '请核对后重试');
     } finally {
       toggling = '';
     }
@@ -98,6 +102,7 @@
       <button role="radio" aria-checked={!onlyOpen} class:on={!onlyOpen} onclick={() => (onlyOpen = false)}>全部</button>
     </div>
   </header>
+  {#if error}<div class="toggle-error" role="alert">{error}</div>{/if}
   <div class="board-body">
     <div class="board-inner">
       {#each groups as group (group.note.id)}
@@ -187,6 +192,7 @@
     transition: background var(--motion-fast), color var(--motion-fast);
   }
   .back:hover { background: var(--hover); color: var(--text); }
+  .toggle-error { padding: 8px 24px; font-size: 13px; }
   .title {
     display: flex;
     align-items: baseline;

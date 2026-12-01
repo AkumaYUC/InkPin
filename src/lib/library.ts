@@ -1,6 +1,8 @@
 // List organisation (stars, tags, quick filters, search highlighting), the statistics
 // shown in the center's overview, and the file layout of "export all". Pure functions.
 import { sanitizeFilename } from './filename';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import type { Nodes } from 'mdast';
 
 type Listed = { id: string; title: string; lifecycle: string; placement: string; starredAt?: number | null; tags?: string[]; reminder?: { state: string } | null };
 
@@ -177,10 +179,43 @@ export const exportFolderName = (now = Date.now()) => {
   return `InkPin 导出 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}`;
 };
 
+/** Resolve the attachments used by images and links, including reference-style Markdown. */
+export function markdownExportContent(content: string) {
+  const assets = new Set<string>();
+  const definitions = new Map<string, string>();
+  const references = new Map<string, boolean>();
+  function add(url: string, image: boolean) {
+    const path = /^(?:\.\/)?assets\/([^?#]+)(?:[?#][\s\S]*)?$/.exec(url)?.[1];
+    if (!path) return;
+    let name = path;
+    try { name = decodeURIComponent(path); } catch { /* A literal % is valid in a filename. */ }
+    if (image || /\.(?:png|jpe?g|gif|webp)$/i.test(name)) assets.add(name);
+  }
+  function visit(node: Nodes) {
+    if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+    if (node.type === 'image' || node.type === 'link') add(node.url, node.type === 'image');
+    if (node.type === 'imageReference' || node.type === 'linkReference') {
+      references.set(node.identifier, node.type === 'imageReference' || !!references.get(node.identifier));
+    }
+    if (node.type === 'html' && /<img\b/i.test(node.value)) {
+      const template = document.createElement('template');
+      template.innerHTML = node.value;
+      for (const img of template.content.querySelectorAll('img[src]')) add(img.getAttribute('src')!, true);
+    }
+    if ('children' in node) node.children.forEach(visit);
+  }
+  visit(fromMarkdown(content));
+  for (const [identifier, image] of references) {
+    const url = definitions.get(identifier);
+    if (url) add(url, image);
+  }
+  return { content, assets: [...assets] };
+}
+
 /** One Markdown file per note: active notes at the top level, archived ones in 归档/. The trash is left out. */
 export function exportFiles(notes: Array<Pick<Listed, 'title' | 'lifecycle'> & { content: string }>) {
   const used = new Set<string>();
-  const files: Array<{ path: string; content: string }> = [];
+  const files: Array<{ path: string; content: string; assets: string[] }> = [];
   for (const note of notes) {
     if (note.lifecycle === 'trash') continue;
     const dir = note.lifecycle === 'archived' ? '归档/' : '';
@@ -188,7 +223,7 @@ export function exportFiles(notes: Array<Pick<Listed, 'title' | 'lifecycle'> & {
     let name = `${dir}${base}.md`;
     for (let i = 2; used.has(name.toLowerCase()); i++) name = `${dir}${base} (${i}).md`;
     used.add(name.toLowerCase());
-    files.push({ path: name, content: note.content });
+    files.push({ path: name, ...markdownExportContent(note.content) });
   }
   return files;
 }

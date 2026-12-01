@@ -4,8 +4,8 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { Check, Copy } from 'lucide-svelte';
   import { PREVIEW_LABEL, type PreviewSummary } from '$lib/previewWindow';
-  import { listTasks, toggleTaskAtLine } from '$lib/checklist';
-  import { loadNotes, noteOperation } from '$lib/notesStore';
+  import { taskToggleError } from '$lib/checklist';
+  import { toggleChecklistTask } from '$lib/notesStore';
   import { tick } from '$lib/celebrate';
   import { shortTime } from '$lib/excerpt';
   import { isMacPlatform } from '$lib/settings';
@@ -76,29 +76,18 @@
     busyLine = lineIndex;
     const row = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     try {
-      const fresh = (await loadNotes()).notes[summary.id];
-      if (!fresh || fresh.lifecycle !== 'active') return;
-      const task = listTasks(fresh.content).find(task => task.lineIndex === lineIndex);
-      if (!task || task.text !== target.text || task.checked !== target.checked) {
-        if (note === summary) flash('待办已更新，请重新悬停');
-        return;
-      }
-      const nextContent = toggleTaskAtLine(fresh.content, lineIndex);
-      if (nextContent === fresh.content) return;
-      await noteOperation(fresh, 'save', {
-        expectedRevision: fresh.revision,
-        patch: { title: fresh.title, content: nextContent },
-      });
+      const updated = await toggleChecklistTask(summary.id, summary.revision, target);
       if (note !== summary) return;
       const nextChecked = !target.checked;
       note = {
         ...summary,
+        revision: updated.revision,
         done: Math.max(0, summary.done + (nextChecked ? 1 : -1)),
         tasks: summary.tasks.map(t => t.lineIndex === lineIndex ? { ...t, checked: nextChecked } : t),
       };
       if (nextChecked && row) tick(row, note.accent || '#2563eb');
-    } catch {
-      if (note === summary) flash('便签正在编辑中，请打开修改');
+    } catch (error) {
+      if (note === summary) flash(taskToggleError(error, '请重新悬停'));
     } finally {
       busyLine = null;
     }

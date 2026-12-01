@@ -46,9 +46,9 @@ const capacityOf = (display: Display) => Math.max(1, Math.floor((display.workAre
  * Where a tab dropped at `bounds` goes: its order among peers, and when it lands first
  * (or alone) the queue start moves to where it was dropped instead of snapping to the top.
  */
-export function edgePlacement(id: string, edge: Edge, bounds: Bounds, notes: PinNote[], displays: Display[]): Edge {
+export function edgePlacement(id: string, edge: Edge, bounds: Bounds, notes: PinNote[], displays: Display[], shown?: ReadonlySet<string>): Edge {
   const display = displayFor(bounds, displays); if (!display) return edge;
-  const peers = queueFor(notes, display, edge.side, displays, id);
+  const peers = queueFor(shown ? notes.filter(n => shown.has(n.id)) : notes, display, edge.side, displays, id);
   const scale = display.scaleFactor, pitch = EDGE_PITCH * scale;
   const start = queueStart(peers, display, Math.min(peers.length + 1, capacityOf(display)));
   const index = Math.max(0, Math.min(peers.length, Math.round((bounds.y - start) / pitch)));
@@ -66,11 +66,12 @@ export function edgeOrder(id: string, edge: Edge, bounds: Bounds, notes: PinNote
 
 export type EdgeSlot = { bounds: Bounds; overflow: boolean; extra: number; side: 'left' | 'right'; display: Display };
 
-export function edgeLayout(notes: PinNote[], displays: Display[]) {
+export function edgeLayout(notes: PinNote[], displays: Display[], shown?: ReadonlySet<string>) {
   const result = new Map<string, EdgeSlot>();
+  const participants = shown ? notes.filter(n => shown.has(n.id)) : notes;
   for (const display of displays) for (const side of ['left', 'right'] as const) {
     const { position: p, size: s } = display.workArea;
-    const queue = queueFor(notes, display, side, displays);
+    const queue = queueFor(participants, display, side, displays);
     if (!queue.length) continue;
     const scaleFactor = display.scaleFactor;
     const capacity = capacityOf(display);

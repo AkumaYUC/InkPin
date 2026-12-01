@@ -9,6 +9,8 @@
   state.calls.push({cmd,args});
   if(cmd==='load_notes')return JSON.stringify({version:2,notes:state.notes,history:state.history,lastActiveNoteId:'a',lastClosedNoteId:'a'});
   if(cmd==='load_settings'||cmd==='pending_quit'||cmd==='main_note_id')return null;
+  if(cmd==='set_desktop_visibility'){state.desktopShown=args.shown;return;}
+  if(cmd==='shown_desktop_notes')return state.desktopShown?['a']:[];
   if(cmd==='reminder_permission')return 'Granted';
   if(cmd==='note_operation'){
    if(state.failWrites)throw new Error('模拟磁盘写入失败');

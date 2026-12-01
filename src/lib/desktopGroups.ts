@@ -14,10 +14,14 @@ export async function applyGroup(notes: PinNote[], tag: string, snapshot: GroupE
   apply: (n: PinNote, visible: boolean, layout?: NoteWindowState) => Promise<void>, label = (n: PinNote) => n.id) {
   const saved = new Map(snapshot.map(entry => [entry.id, entry]));
   const errors: string[] = [];
-  for (const note of notes.filter(onDesktop)) {
+  const changes = notes.filter(onDesktop).map(note => {
     const belongs = member(note, tag);
     const entry = belongs ? saved.get(note.id) : undefined;
-    try { await apply(note, entry?.visible ?? belongs, entry?.window); }
+    return { note, visible: entry?.visible ?? belongs, layout: entry?.window };
+  });
+  // Free old edge slots before the destination windows restore their positions.
+  for (const { note, visible, layout } of changes.sort((a, b) => Number(a.visible) - Number(b.visible))) {
+    try { await apply(note, visible, layout); }
     catch (e) { errors.push(`「${label(note)}」${e instanceof Error ? e.message : String(e)}`); }
   }
   if (errors.length) throw new Error(`桌面组未完全切换，可重试：${errors.join('；')}`);

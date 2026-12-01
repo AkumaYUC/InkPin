@@ -18,7 +18,7 @@
   import { noteColors } from '$lib/noteAppearance';
   import { applyAppearance } from '$lib/theme';
   import { overlay } from '$lib/motion';
-  import { loadSettings, saveSettings, isMacPlatform, isNativeApp, normalizeShortcut, platformDefaultShortcuts, shortcutIdentity, shortcutKeyFromEvent,
+  import { loadSettings, saveSettings, isMacPlatform, isNativeApp, normalizeShortcut, platformDefaultShortcuts, shortcutIdentity, shortcutKeyFromEvent, shortcutLabel,
     trashDayOptions, type AppSettings, type AppearanceSettings, type ShadowLevel, type ThemeMode } from '$lib/settings';
 
   type Category = 'appearance' | 'window' | 'shortcuts' | 'integration' | 'data';
@@ -231,7 +231,6 @@
     setShortcut(recordingFor, [...parts, key].join('+'));
     recordingFor = null;
   }
-  const label = (s: string) => normalizeShortcut(s).replace('CmdOrCtrl', isMacPlatform() ? 'Cmd' : 'Ctrl').replaceAll('+', ' + ');
 
   async function openData() {
     try { await revealItemInDir(await invoke<string>('app_data_file_path', { name: 'notes.json' })); dataStatus = '已在访达中定位 notes.json'; }
@@ -351,7 +350,7 @@
           <div class="row"><div><b>{text}</b></div>
             <div class="shortcut">
               <button class="keys" class:recording={recordingFor === k} onclick={() => { shortcutError = ''; recordingFor = recordingFor === k ? null : k; }}>
-                {recordingFor === k ? '按下组合键' : label(settings.shortcuts[k])}</button>
+                {recordingFor === k ? '按下组合键' : shortcutLabel(settings.shortcuts[k])}</button>
               <button class="icon" title="恢复默认" aria-label="恢复默认" onclick={() => setShortcut(k, platformDefaultShortcuts()[k])}><RotateCcw size={13} /></button>
             </div></div>
         {/each}

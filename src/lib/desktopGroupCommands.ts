@@ -2,30 +2,29 @@ import { Hash } from 'lucide-svelte';
 import { tagCounts } from './library';
 import { loadNotes, type PinNote } from './notesStore';
 import { findNoteWindow, openNoteWindow } from './noteWindows';
-import { requestWindowVisibility } from './windowVisibility';
+import { requestWindowVisibility, shownDesktopNotes } from './windowVisibility';
 import { applyGroup, captureGroup, onDesktop, type GroupEntry } from './desktopGroups';
 import { displayTitle } from './noteAppearance';
 
 async function groupAction(tag: string, save: boolean) {
   const key = `inkpin:desktop-group:v1:${tag.toLowerCase()}`;
   const notes = Object.values((await loadNotes()).notes);
+  const shown = await shownDesktopNotes();
   if (save) {
-    const snapshot = await captureGroup(notes, tag, async n => Boolean(await (await findNoteWindow(n.id))?.isVisible()));
+    const snapshot = await captureGroup(notes, tag, async n => shown.has(n.id));
     localStorage.setItem(key, JSON.stringify(snapshot));
     return `已保存桌面组 #${tag} 的可见性和布局`;
   }
   const snapshot: GroupEntry[] = JSON.parse(localStorage.getItem(key) ?? '[]');
   await applyGroup(notes, tag, snapshot, async (note, visible, layout) => {
-    let win = await findNoteWindow(note.id);
+    const win = await findNoteWindow(note.id);
     if (!win) {
-      if (!visible) return;
+      if (!visible && !layout) return;
       // The window owns the editor handoff when a saved layout changes mode.
-      await openNoteWindow(note, { focus: false });
-      if (!layout) return;
-      win = await findNoteWindow(note.id);
-      if (!win) throw new Error('窗口已关闭，请重试');
+      await openNoteWindow(note, { focus: false, visible, layout });
+      return;
     }
-    if (layout || await win.isVisible() !== visible) {
+    if (layout || visible || shown.has(note.id)) {
       await requestWindowVisibility(win.label, visible, layout);
     }
   }, n => displayTitle(n.title, n.content));

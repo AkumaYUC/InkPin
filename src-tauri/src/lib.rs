@@ -4,6 +4,8 @@ mod portable;
 mod integration;
 mod journal;
 mod notes;
+#[cfg(target_os = "macos")]
+mod note_pin;
 mod perf;
 mod reminders;
 mod updater;
@@ -27,6 +29,8 @@ use tauri::{
 struct NotesFileLock(Mutex<()>);
 struct TemplatesFileLock(Mutex<()>);
 struct MainNoteId(Mutex<Option<String>>);
+// Window-owned display intent lasts for this run. Overflowed tabs still own a queue slot.
+struct ShownDesktopNotes(Mutex<HashSet<String>>);
 struct GhostWindows(Mutex<HashSet<String>>);
 struct RecentTrayNotes(Mutex<Vec<(String, String)>>);
 
@@ -549,11 +553,8 @@ fn load_settings(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn write_markdown_file(app: AppHandle, path: String, content: String) -> Result<String, String> {
-    fs::write(&path, &content).map_err(|error| format!("Cannot export note: {error}"))?;
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        backup::copy_referenced_assets(&app, &content, parent);
-    }
+fn write_markdown_file(app: AppHandle, path: String, content: String, assets: Vec<String>) -> Result<String, String> {
+    backup::export_markdown(&data_dir(&app)?, std::path::Path::new(&path), &content, &assets)?;
     Ok(path)
 }
 
@@ -958,6 +959,37 @@ fn note_id_for_label(app: &AppHandle, label: &str) -> String {
 }
 
 #[tauri::command]
+fn shown_desktop_notes(state: tauri::State<'_, ShownDesktopNotes>) -> Result<Vec<String>, String> {
+    let notes = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(notes.iter().cloned().collect())
+}
+
+fn update_desktop_visibility(app: &AppHandle, label: &str, shown: bool) -> Result<(), String> {
+    let id = note_id_for_label(app, label);
+    if id.is_empty() {
+        return Ok(());
+    }
+    let state = app.state::<ShownDesktopNotes>();
+    let mut notes = state.0.lock().map_err(|e| e.to_string())?;
+    let changed = if shown {
+        notes.insert(id.clone())
+    } else {
+        notes.remove(&id)
+    };
+    drop(notes);
+    if changed {
+        app.emit("desktop-visibility-changed", id)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_desktop_visibility(window: tauri::WebviewWindow, shown: bool) -> Result<(), String> {
+    update_desktop_visibility(window.app_handle(), window.label(), shown)
+}
+
+#[tauri::command]
 fn set_window_ghost(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1076,6 +1108,7 @@ pub fn run() {
         .manage(notes::Drafts::default())
         .manage(TemplatesFileLock(Mutex::new(())))
         .manage(MainNoteId(Mutex::new(None)))
+        .manage(ShownDesktopNotes(Mutex::new(HashSet::new())))
         .manage(GhostWindows(Mutex::new(HashSet::new())))
         .manage(QuitLock(Mutex::new(QuitState::default())))
         .plugin(autostart.build())
@@ -1104,6 +1137,9 @@ pub fn run() {
         .on_page_load(|webview, _| backup::protect_new(webview))
         .on_window_event(move |window, event| {
             if matches!(event, WindowEvent::Destroyed) {
+                #[cfg(target_os = "macos")]
+                note_pin::release(window);
+                let _ = update_desktop_visibility(window.app_handle(), window.label(), false);
                 let _ = storage_on_close.send(StorageRequest::WindowClosed(
                     window.app_handle().clone(), window.label().into(),
                 ));
@@ -1131,6 +1167,8 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.handle().plugin(tauri_nspanel::init())?;
             portable::finish_restore(&data_dir(app.handle())?).map_err(|e| e.to_string())?;
             app.manage(updater::UpdateState::load(data_file(
                 app.handle(),
@@ -1199,10 +1237,14 @@ pub fn run() {
             check_updates,
             quit_app,
             set_window_ghost,
+            #[cfg(target_os = "macos")]
+            note_pin::set_note_pin,
             exit_note_ghost,
             clear_all_ghost,
             list_ghost_notes,
             main_note_id,
+            shown_desktop_notes,
+            set_desktop_visibility,
             set_main_note_id,
             quit_save_complete,
             pending_quit,

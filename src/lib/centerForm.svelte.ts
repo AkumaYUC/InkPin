@@ -9,6 +9,7 @@ import { animateWindow, canAnimateWindow } from './nativeMotion';
 import { isMacPlatform } from './settings';
 import { displayFor, normalizeBounds, normalizeDisplays, type Bounds, type Display } from './windowGeometry';
 import { edgeLayout } from './edgeQueue';
+import { shownDesktopNotes } from './windowVisibility';
 import type { PinNote } from './notesStore';
 import { CENTER_WINDOW_MIN, barBounds, detachedBounds, dockAt, dockDisplay, handleBounds, isResize, migrateSession, nearestSide,
   restoreFrame, snapSide, validWindow, LIST_WIDTH, type CenterDock, type CenterMode, type CenterSide, type Range } from './centerLayout';
@@ -163,15 +164,15 @@ export class CenterForm {
 
   // ---- the handle/strip proxy window ----
   /** Note tabs on the dock's edge; the handle keeps clear of them. */
-  #tabRanges(displays: Display[], dock = this.dock): Range[] {
+  async #tabRanges(displays: Display[], dock = this.dock): Promise<Range[]> {
     const display = dockDisplay(dock, displays);
-    return [...edgeLayout(this.host.notes(), displays).values()]
+    return [...edgeLayout(this.host.notes(), displays, await shownDesktopNotes()).values()]
       .filter(s => !s.overflow && s.side === dock.side && s.display === display)
       .map(s => ({ top: s.bounds.y, bottom: s.bounds.y + s.bounds.height * s.bounds.scaleFactor }));
   }
   async handleFrame(dock = this.dock) {
     const displays = await this.displays();
-    return handleBounds(dock, displays, this.#tabRanges(displays, dock));
+    return handleBounds(dock, displays, await this.#tabRanges(displays, dock));
   }
   async syncDock() {
     if (!this.#dockKind) return;
@@ -216,7 +217,7 @@ export class CenterForm {
     }
     if (this.mode !== 'handle') return;
     const dock = await WebviewWindow.getByLabel('center-dock');
-    const b = handleBounds(this.dock, displays, this.#tabRanges(displays));
+    const b = handleBounds(this.dock, displays, await this.#tabRanges(displays));
     await dock?.setPosition(mac ? new LogicalPosition(b.x, b.y) : new PhysicalPosition(b.x, b.y));
   }
 

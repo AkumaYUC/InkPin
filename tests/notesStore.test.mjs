@@ -34,6 +34,17 @@ function loadStore(invoke) {
   return load(resolve('src/lib/notesStore.ts'));
 }
 
+test('full-screen pinning is opt-in per note, including libraries saved before the option existed', async () => {
+  const store = loadStore(async () => JSON.stringify({version: 2, notes: {
+    old: {title: 'Old', content: '', alwaysOnTop: true},
+    reference: {title: 'Reference', content: '', alwaysOnTop: true, pinInFullScreen: true},
+  }}));
+  const {notes} = await store.loadNotes();
+  assert.equal(store.createNote().pinInFullScreen, false);
+  assert.equal(notes.old.pinInFullScreen, false);
+  assert.equal(notes.reference.pinInFullScreen, true);
+});
+
 test('snoozing requires notification permission and clearing always remains available', async () => {
   let permission = 'Denied';
   const store = loadStore(async () => permission);
@@ -150,6 +161,35 @@ test('deletion cannot replace concurrent edits to another note with a stale file
   });
   await store.deleteNoteNow('a');
   assert.equal(file.notes.b.content, 'concurrent edit');
+});
+
+test('a geometry reply cannot promote stale text over a concurrently checked task', async () => {
+  const note = { id: 'a', title: '', content: '- [ ] task', revision: 1, window: {} };
+  const checked = { ...note, content: '- [x] task', revision: 2 };
+  const store = loadStore(async (cmd, args) => {
+    if (cmd === 'load_notes') return JSON.stringify({ version: 2, notes: { a: checked } });
+    if (args.request.op === 'window') return structuredClone(checked);
+    assert.equal(args.request.expectedRevision, 1, 'the stale editor still uses its original base');
+    throw Error('VERSION_CONFLICT');
+  });
+  await store.saveNoteNow(note, 'window');
+  await assert.rejects(store.saveNoteNow({ ...note, content: 'user is typing' }, 'body'), /VERSION_CONFLICT/);
+  assert.equal(store.noteConflict('a').content, checked.content);
+});
+
+test('a checkbox write uses the displayed revision and leaves editor conflict detection active', async () => {
+  const task = { lineIndex: 1, text: 'task', checked: false };
+  const note = { id: 'a', title: '', content: 'title\n- [ ] task', revision: 6 };
+  const checked = { ...note, content: 'title\n- [x] task', revision: 7 };
+  const store = loadStore(async (cmd, args) => {
+    assert.equal(cmd, 'note_operation');
+    assert.deepEqual(JSON.parse(JSON.stringify(args.request)), { id: 'a', op: 'toggleTask', expectedRevision: 6, task });
+    return structuredClone(checked);
+  });
+  const result = await store.toggleChecklistTask(note.id, note.revision, task);
+  store.markEdited('a');
+  assert.equal(store.classifyChange({ id: 'a', op: 'toggleTask', by: 'main', note: result },
+    { ...note, label: 'main', content: 'new input' }), 'conflict');
 });
 
 test('save scopes keep body and geometry writes apart', async () => {

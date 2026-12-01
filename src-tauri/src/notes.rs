@@ -340,6 +340,9 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
             }
             note["alwaysOnTop"] = pin.clone();
         }
+        if let Some(value) = patch.get("pinInFullScreen") {
+            note["pinInFullScreen"] = json!(value.as_bool().ok_or("Invalid full-screen pin state")?);
+        }
         // Starring (kept at the top of the list) and tags are list metadata, like colour.
         if let Some(starred) = patch.get("starredAt") {
             if !(starred.is_null() || starred.as_u64().is_some()) {
@@ -382,6 +385,24 @@ pub fn mutate(file: &mut Value, request: &Value) -> Result<Value, String> {
             // neither conflict with nor invalidate a body draft being edited elsewhere.
             file["notes"][id] = note.clone();
             return Ok(note);
+        }
+        "toggleTask" => {
+            if !matches!(request["owner"].as_str(), Some("main" | "preview-shared")) {
+                return Err("只能从待办汇总或便签预览勾选".into());
+            }
+            if before["lifecycle"] != "active" {
+                return Err("便签已移出普通列表，请先恢复".into());
+            }
+            let content = before["content"].as_str().ok_or("Invalid content")?;
+            let target = &request["task"];
+            let item = crate::journal::checklist_items(content)
+                .find(|item| Some(item.line as u64) == target["lineIndex"].as_u64())
+                .filter(|item| Some(item.text) == target["text"].as_str() && Some(item.checked) == target["checked"].as_bool())
+                .ok_or("TASK_CHANGED: 待办已更新")?;
+            let mut content = content.to_owned();
+            content.replace_range(item.mark_offset..item.mark_offset + 1, if item.checked { " " } else { "x" });
+            note["content"] = json!(content);
+            note["editedAt"] = json!(now());
         }
         "save" => {
             if before["lifecycle"] != "active" {
@@ -563,17 +584,27 @@ fn trash_days(app: &AppHandle) -> u64 {
         .unwrap_or(30)
 }
 
+fn sweep_expired_in(dir: &std::path::Path, at: u64, days: u64) -> Result<Vec<String>, String> {
+    let path = dir.join("notes.json");
+    let mut file = take_file(&path)?;
+    let (changed, expired) = sweep_trash(&mut file, at, days);
+    if !expired.is_empty() {
+        // The durable library still contains every expired note until checkpoint.
+        crate::backup::snapshot_before_purge(dir)?;
+    }
+    if changed {
+        checkpoint(&path, &mut file)?;
+    }
+    remember(&path, file);
+    Ok(expired)
+}
+
 /// Run by the background loop: delete expired trash and tell every window.
 pub fn empty_expired_trash(app: &AppHandle) -> Result<(), String> {
     let days = trash_days(app);
     let state = app.state::<NotesFileLock>();
     let _guard = state.0.lock().map_err(|_| "Cannot lock notes")?;
-    let mut file = load(app)?;
-    let (changed, expired) = sweep_trash(&mut file, now(), days);
-    if !changed {
-        return Ok(());
-    }
-    store(app, &file)?;
+    let expired = sweep_expired_in(&crate::data_dir(app)?, now(), days)?;
     for id in expired {
         let request = json!({"id":id,"op":"purge","source":"system"});
         crate::journal::after_change(app, &request, None, &Value::Null);
@@ -585,38 +616,30 @@ pub fn empty_expired_trash(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn check_draft(request: &Value, state: &Drafts) -> Result<(), String> {
+    let agent = request["source"] == "agent";
+    let protected = matches!(request["op"].as_str(),
+        Some("toggleTask" | "archive" | "trash" | "restore" | "undo" | "revert" | "center" | "desktop"));
+    if agent || (request["source"] == "ui" && protected) {
+        let drafts = state.0.lock().map_err(|_| "Cannot lock drafts")?;
+        if let Some(owner) = drafts.get(request["id"].as_str().unwrap_or("")) {
+            return Err(if agent {
+                "EDITOR_BUSY: 用户有未保存草稿，请稍后重新读取版本再试".into()
+            } else {
+                format!("EDITOR_BUSY: {owner} 有未保存草稿，请保存后重试")
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn operation(app: &AppHandle, mut request: Value) -> Result<Value, String> {
     let state = app.state::<NotesFileLock>();
     let wait = std::time::Instant::now();
     let _guard = state.0.lock().map_err(|_| "Cannot lock notes")?;
     crate::perf::count("notes.lock_wait", Some(wait));
     let held = std::time::Instant::now();
-    if request["source"] == "ui"
-        && matches!(
-            request["op"].as_str(),
-            Some("archive" | "trash" | "restore" | "undo" | "revert" | "center" | "desktop")
-        )
-    {
-        if let Some(owner) = app
-            .state::<Drafts>()
-            .0
-            .lock()
-            .map_err(|_| "Cannot lock drafts")?
-            .get(request["id"].as_str().unwrap_or(""))
-        {
-            return Err(format!("EDITOR_BUSY: {owner} 有未保存草稿，请保存后重试"));
-        }
-    }
-    if request["source"] == "agent"
-        && app
-            .state::<Drafts>()
-            .0
-            .lock()
-            .map_err(|_| "Cannot lock drafts")?
-            .contains_key(request["id"].as_str().unwrap_or(""))
-    {
-        return Err("EDITOR_BUSY: 用户有未保存草稿，请稍后重新读取版本再试".into());
-    }
+    check_draft(&request, &app.state::<Drafts>())?;
     let path = data_file(app, "notes.json")?;
     let mut file = take_file(&path)?;
     let before = file["notes"].get(request["id"].as_str().unwrap_or("")).cloned();
@@ -692,6 +715,64 @@ pub fn note_operation(
     request["source"] = json!("ui");
     request["owner"] = json!(window.label());
     operation(&app, request)
+}
+
+#[cfg(test)]
+mod trash_backup_tests {
+    use super::*;
+    use std::fs;
+
+    fn library() -> Value {
+        json!({"version":2,"notes":{"x":{"title":"保留","content":"可恢复","lifecycle":"trash","trashedAt":1}}})
+    }
+
+    #[test]
+    fn failed_backup_leaves_expired_trash_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.json");
+        let raw = library().to_string();
+        fs::write(&path, &raw).unwrap();
+        fs::write(dir.path().join("backups"), "occupied").unwrap();
+        assert!(sweep_expired_in(dir.path(), 31 * DAY, 30).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), raw);
+    }
+
+    #[test]
+    fn purge_backs_up_current_trash_and_window_even_with_a_recent_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = dir.path().join("backups");
+        fs::create_dir(&copies).unwrap();
+        let recent = copies.join(format!("notes-{}.json", now()));
+        fs::write(&recent, "{}").unwrap();
+        let mut file = library();
+        file[GENERATION] = json!("g");
+        fs::write(dir.path().join("notes.json"), file.to_string()).unwrap();
+        fs::write(dir.path().join(WINDOWS), r#"{"generation":"g","windows":{"x":{"width":570}}}"#).unwrap();
+        assert_eq!(sweep_expired_in(dir.path(), 31 * DAY, 30).unwrap(), ["x"]);
+        let snapshot = fs::read_dir(&copies).unwrap().map(|e| e.unwrap().path())
+            .find(|p| p != &recent).expect("current backup");
+        let mut saved: Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
+        normalize(&mut saved).unwrap();
+        assert_eq!(saved["notes"]["x"]["content"], "可恢复");
+        assert_eq!(saved["notes"]["x"]["window"]["width"], 570);
+        assert!(saved.get(GENERATION).is_none());
+        assert!(take_file(&dir.path().join("notes.json")).unwrap()["notes"].get("x").is_none());
+    }
+
+    #[test]
+    fn purge_reuses_an_identical_backup_and_skips_backup_when_nothing_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let raw = library().to_string();
+        fs::write(root.join("notes.json"), &raw).unwrap();
+        assert!(sweep_expired_in(root, DAY, 30).unwrap().is_empty());
+        let copies = root.join("backups");
+        assert!(!copies.exists());
+        fs::create_dir(&copies).unwrap();
+        fs::write(copies.join("notes-1.json"), &raw).unwrap();
+        assert_eq!(sweep_expired_in(root, 31 * DAY, 30).unwrap(), ["x"]);
+        assert_eq!(fs::read_dir(copies).unwrap().count(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -834,12 +915,13 @@ mod tests {
         let mut f = file();
         mutate(
             &mut f,
-            &json!({"id":"a","op":"appearance","patch":{"theme":"sky"}}),
+            &json!({"id":"a","op":"appearance","patch":{"theme":"sky","alwaysOnTop":true,"pinInFullScreen":true}}),
         )
         .unwrap();
         assert_eq!(f["notes"]["a"]["revision"], 1);
         mutate(&mut f,&json!({"id":"a","op":"save","expectedRevision":1,"patch":{"content":"new draft","theme":"paper"}})).unwrap();
         assert_eq!(f["notes"]["a"]["theme"], "sky");
+        assert_eq!(f["notes"]["a"]["pinInFullScreen"], true);
         assert_eq!(f["notes"]["a"]["content"], "new draft");
         assert!(mutate(
             &mut f,
@@ -878,6 +960,62 @@ mod tests {
         assert_eq!(f["notes"]["b"]["lifecycle"], "trash");
         assert_eq!(f["notes"]["b"]["content"], "original");
     }
+    #[test]
+    fn checklist_toggle_from_preview_and_board_changes_only_the_checked_marker() {
+        for (owner, collapsed) in [("preview-shared", true), ("main", false)] {
+            let mut f = file();
+            f["notes"]["a"]["window"]["collapsed"] = json!(collapsed);
+            let body = "第一行\r\n  12)\t[ ]  核对 [x] 项\t\r\n- [ ] 其他";
+            f["notes"]["a"]["content"] = json!(body);
+            let save = json!({"op":"save","owner":owner,"id":"a","expectedRevision":1,"patch":{"content":"替换全文"}});
+            assert!(mutate(&mut f, &save).unwrap_err().starts_with("EDITOR_MOVED"));
+            let req = json!({"op":"toggleTask","owner":owner,"id":"a","expectedRevision":1,
+                "task":{"lineIndex":1,"text":"核对 [x] 项","checked":false},"patch":{"content":"替换全文","title":"改名"}});
+            let updated = mutate(&mut f, &req).unwrap();
+            assert_eq!(updated["content"], body.replacen("[ ]", "[x]", 1));
+            assert_eq!(updated["title"], "旧便签");
+            assert_eq!(updated["revision"], 2);
+            assert!(updated["editedAt"].is_u64());
+            assert!(mutate(&mut f, &req).unwrap_err().starts_with("VERSION_CONFLICT"));
+            assert!(mutate(&mut f, &save).unwrap_err().starts_with("VERSION_CONFLICT"));
+        }
+    }
+
+    #[test]
+    fn checklist_toggle_waits_for_the_draft_in_either_editor() {
+        let drafts = Drafts::default();
+        for owner in ["main", "note-a"] {
+            drafts.0.lock().unwrap().insert("a".into(), owner.into());
+            for surface in ["main", "preview-shared"] {
+                let mut req = json!({"op":"toggleTask","owner":surface,"source":"ui","id":"a"});
+                assert!(check_draft(&req, &drafts).unwrap_err().starts_with("EDITOR_BUSY"));
+                req["id"] = json!("b");
+                check_draft(&req, &drafts).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn checklist_toggle_rejects_changed_rows_fences_and_archived_notes() {
+        let mut f = file();
+        f["notes"]["a"]["content"] = json!("- [ ] changed\n~~~md\n- [ ] example\n~~~\n* [X] done");
+        let mut req = json!({"op":"toggleTask","owner":"main","id":"a","expectedRevision":1});
+        for (line, text, checked) in [(0,"old",false), (0,"changed",true), (2,"example",false), (12,"",false)] {
+            req["task"] = json!({"lineIndex":line,"text":text,"checked":checked});
+            let original = f.clone();
+            assert!(mutate(&mut f, &req).unwrap_err().starts_with("TASK_CHANGED"));
+            assert_eq!(f, original);
+        }
+        req["task"] = json!({"lineIndex":4,"text":"done","checked":true});
+        assert!(mutate(&mut f, &req).unwrap()["content"].as_str().unwrap().ends_with("* [ ] done"));
+        f["notes"]["a"]["lifecycle"] = json!("archived");
+        req["expectedRevision"] = json!(2);
+        req["task"]["checked"] = json!(false);
+        let original = f.clone();
+        assert!(mutate(&mut f, &req).is_err());
+        assert_eq!(f, original);
+    }
+
     #[test]
     fn collapsed_desktop_notes_are_edited_by_the_center() {
         let mut f = file();

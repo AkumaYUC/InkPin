@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Archive, ArrowDownToLine, Bell, CheckCheck, Code2, Copy, CornerDownRight, Download, EyeOff, Ghost, LayoutTemplate, List, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, Trash2, Undo2 } from "lucide-svelte";
+  import { Archive, ArrowDownToLine, Bell, Check, CheckCheck, Code2, Copy, CornerDownRight, Download, EyeOff, Fullscreen, Ghost, LayoutTemplate, List, MoreHorizontal, PanelLeftClose, PanelRightClose, Plus, Trash2, Undo2 } from "lucide-svelte";
   import { popup, reveal } from "$lib/motion";
 
   type Props = {
@@ -22,9 +22,11 @@
     onCompleteAll?: () => void;
     onDock?: (side:'left'|'right') => void;
     onGhost?: () => void;
+    pinInFullScreen?: boolean;
+    onToggleFullScreenPin?: () => void;
   };
 
-  let { sourceMode, opacity, onOpacityChange, onToggleSource, onOpenNotes,
+  let { sourceMode, opacity, onOpacityChange, onToggleSource, onOpenNotes, pinInFullScreen = false, onToggleFullScreenPin,
     onOpenTemplates, onCopy, onExport, onDelete, onQuit, onNewNote, onArchive, onReturn, onReminder, onMoveCompletedBottom, onRolloverTasks, onCompleteAll, onDock, onGhost }: Props = $props();
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
@@ -75,6 +77,12 @@
       {/if}
       {#each actions as action}
         {#if action.divider}<hr aria-hidden="true" />{/if}
+        {#if action.divider && onToggleFullScreenPin}
+          <button type="button" role="menuitemcheckbox" aria-checked={pinInFullScreen} class:active={pinInFullScreen}
+            onclick={() => select(onToggleFullScreenPin!)}>
+            <Fullscreen size={15} /><span>在全屏 App 中也显示</span>{#if pinInFullScreen}<Check size={14} />{/if}
+          </button>
+        {/if}
         <button type="button" role="menuitem" class:active={action.active} class:danger={action.danger}
           onclick={() => select(action.run)}>
           <action.icon size={15} />

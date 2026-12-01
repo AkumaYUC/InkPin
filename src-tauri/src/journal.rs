@@ -38,19 +38,27 @@ fn text_of(note: &Value) -> (&str, &str) {
     )
 }
 
-/// Checklist items marked done (`- [x]`, `* [X]`, `1. [x]` …), ignoring fenced code blocks.
-pub fn ticked(content: &str) -> u64 {
+pub struct ChecklistItem<'a> {
+    pub line: usize,
+    pub mark_offset: usize,
+    pub checked: bool,
+    pub text: &'a str,
+}
+
+/// Locate list checkboxes in the original Markdown, skipping fenced code.
+pub fn checklist_items(content: &str) -> impl Iterator<Item = ChecklistItem<'_>> {
     let mut fence: Option<(char, usize)> = None;
-    let mut done = 0u64;
-    for raw in content.lines() {
-        let trimmed = raw.trim_start_matches(' ');
-        let indent = raw.len() - trimmed.len();
-        if indent <= 3 {
-            let marker = trimmed
+    let mut offset = 0;
+    content.split('\n').enumerate().filter_map(move |(index, raw)| {
+        let start = offset;
+        offset += raw.len() + 1;
+        let line = raw.trim_start();
+        if raw[..raw.len() - line.len()].chars().count() <= 3 {
+            let marker = line
                 .chars()
                 .next()
                 .filter(|&c| c == '`' || c == '~')
-                .map(|c| (c, trimmed.chars().take_while(|&ch| ch == c).count()))
+                .map(|c| (c, line.chars().take_while(|&ch| ch == c).count()))
                 .filter(|&(_, len)| len >= 3);
             if let Some((ch, len)) = marker {
                 match fence {
@@ -58,32 +66,32 @@ pub fn ticked(content: &str) -> u64 {
                     Some((open_ch, open_len)) if open_ch == ch && len >= open_len => fence = None,
                     _ => {}
                 }
-                continue;
+                return None;
             }
         }
         if fence.is_some() {
-            continue;
+            return None;
         }
-        let line = raw.trim_start();
-        let rest = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .or_else(|| line.strip_prefix("+ "))
-            .or_else(|| {
-                let digits = line.chars().take_while(char::is_ascii_digit).count();
-                (digits > 0)
-                    .then(|| {
-                        line[digits..]
-                            .strip_prefix(". ")
-                            .or_else(|| line[digits..].strip_prefix(") "))
-                    })
-                    .flatten()
-            });
-        if rest.is_some_and(|r| r.starts_with("[x] ") || r.starts_with("[X] ") || r == "[x]" || r == "[X]") {
-            done += 1;
-        }
-    }
-    done
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let after_bullet = if digits > 0 {
+            line[digits..].strip_prefix(['.', ')'])?
+        } else {
+            line.strip_prefix(['-', '*', '+'])?
+        };
+        let marker = after_bullet.strip_prefix(char::is_whitespace)?.trim_start();
+        let checked = match marker.as_bytes() {
+            [b'[', b' ', b']', ..] => false,
+            [b'[', b'x' | b'X', b']', ..] => true,
+            _ => return None,
+        };
+        let text = &marker[3..];
+        if !text.is_empty() && !text.starts_with(char::is_whitespace) { return None; }
+        Some(ChecklistItem { line: index, mark_offset: start + raw.len() - marker.len() + 1, checked, text: text.trim() })
+    })
+}
+
+pub fn ticked(content: &str) -> u64 {
+    checklist_items(content).filter(|task| task.checked).count() as u64
 }
 
 /// Whether the text a save replaces should be kept as a version.
@@ -178,7 +186,7 @@ pub fn after_change(app: &AppHandle, request: &Value, before: Option<&Value>, no
         return;
     }
     let Some(before) = before else { return };
-    if !matches!(op, "save" | "revert") || text_of(before) == text_of(note) {
+    if !matches!(op, "save" | "toggleTask" | "revert") || text_of(before) == text_of(note) {
         return;
     }
     let mut versions = read(app, "versions.json");

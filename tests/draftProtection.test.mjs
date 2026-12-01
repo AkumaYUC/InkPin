@@ -190,6 +190,18 @@ test('own save echoes and other notes are not conflicts; a reminder elsewhere mo
   assert.equal(backend.notes.a.content, 'typed', 'saved on the new base, no false conflict');
 });
 
+test('a center checkbox response racing with typing keeps the draft on its original revision', async () => {
+  const { store, backend } = setup();
+  const open = (await store.loadNotes()).notes.a;
+  const remote = { ...open, revision: open.revision + 1, content: '- [x] done' };
+  store.markEdited('a');
+  const change = { id: 'a', op: 'toggleTask', by: 'main', note: remote };
+  assert.equal(store.classifyChange(change, local(open, 'typing in progress')), 'conflict');
+  store.scheduleNoteSave({ ...open, content: 'typing in progress' }, undefined, 'body');
+  await assert.rejects(store.flushNoteSave('a'), /VERSION_CONFLICT/);
+  assert.ok(backend.drafts.has('a'));
+});
+
 test('serialization that finds nothing new releases the draft flag', async () => {
   const { store, backend } = setup();
   await store.loadNotes();

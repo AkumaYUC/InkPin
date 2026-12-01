@@ -204,6 +204,10 @@ export function normalizeShortcut(value: string) {
   return [...modifiers, key].filter(Boolean).join("+");
 }
 
+export function shortcutLabel(value: string) {
+  return normalizeShortcut(value).replace('CmdOrCtrl', isMacPlatform() ? 'Cmd' : 'Ctrl').replaceAll('+', ' + ');
+}
+
 export function shortcutIdentity(value: string) {
   const normalized = normalizeShortcut(value);
   const modifiers = new Set<string>();

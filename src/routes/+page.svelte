@@ -25,6 +25,7 @@
   import TemplateDialog from "../components/TemplateDialog.svelte";
   import WindowChrome from "../components/WindowChrome.svelte";
   import { defaultMarkdownFilename } from "$lib/filename";
+  import { markdownExportContent } from "$lib/library";
   import {
     defaultSettings,
     loadSettings,
@@ -55,7 +56,7 @@
     type NoteWindowState,
     type SaveScope,
   } from "$lib/notesStore";
-  import { requestWindowVisibility, listenWindowVisibility } from "$lib/windowVisibility";
+  import { requestWindowVisibility, listenWindowVisibility, setDesktopVisibility, shownDesktopNotes } from "$lib/windowVisibility";
   import { noteWindowLabel, findNoteWindow, openNoteWindow } from "$lib/noteWindows";
 
   import { CAPSULE, EDITOR_MIN, NOTE_MIN, displayFor, fitBounds, normalizeBounds, normalizeDisplays, switchBounds, rememberBounds, restoreBounds, type Bounds, type Display } from "$lib/windowGeometry";
@@ -68,6 +69,7 @@
   let dragging = false;
   let layingOut = false;
   let relayout = false;
+  let edgeLayoutWork: Promise<void> | undefined;
   // While the native frame animates, the content keeps its expanded size and is
   // clipped by the moving frame, so nothing reflows mid-animation.
   let freeze = $state<{ width: number; height: number }>();
@@ -76,7 +78,7 @@
   let previewTimer: ReturnType<typeof setTimeout>;
   let hovering = false;
   let edgeOverflow = $state(0);
-  let overflowHidden = false;
+  let wantsVisible = false;
   let locating=$state(false);
   let locateTimer:ReturnType<typeof setTimeout>;
   let geometryRevision = 0;
@@ -135,6 +137,7 @@
 
   const noteSettings = $derived({
     alwaysOnTop: note.alwaysOnTop,
+    pinInFullScreen: pinned && note.pinInFullScreen === true,
     opacity: note.opacity,
     theme: note.theme,
     customColor: note.customColor,
@@ -143,7 +146,8 @@
   onMount(() => {
     const win = getCurrentWindow();
     isMainWindow = win.label === "main";
-    const requestedNoteId = new URLSearchParams(window.location.search).get("noteId") ?? undefined;
+    const query = new URLSearchParams(window.location.search);
+    const requestedNoteId = query.get("noteId") ?? undefined;
 
     initialization = loadNoteById(requestedNoteId).then(async ({ note: loaded }) => {
       note = loaded;
@@ -160,11 +164,8 @@
       if (pending != null) void prepareToQuit(pending);
       // Complete the initial reveal before accepting tray requests or edits.
       ready = true;
-      // Place a docked tab in its slot before the first paint instead of jumping after it.
-      await layoutEdges(false);
-      if ((!isMainWindow || !(await invoke<boolean>("startup_hidden"))) && !overflowHidden) {
-        await win.show();
-        revealed = true;
+      if (!query.has('restoreLayout') && (!isMainWindow || !(await invoke<boolean>("startup_hidden")))) {
+        await revealCurrentNote();
       }
     });
     void initialization.catch(async (error) => {
@@ -193,7 +194,7 @@
     const noteSettingsPromise = listen<PinNote>("note-settings-changed", (event) => {
       if (!ready || event.payload.id !== note.id) return;
       const { theme, customColor, opacity, alwaysOnTop } = event.payload;
-      note = { ...note, theme, customColor, opacity, alwaysOnTop };
+      note = { ...note, theme, customColor, opacity, alwaysOnTop, pinInFullScreen: event.payload.pinInFullScreen === true };
       status = "便签设置已同步";
     });
 
@@ -220,6 +221,9 @@
       if (visible) await showCurrentNote(expiresAt);
       else if (!(await closeCurrentNote(expiresAt))) throw new Error("保存失败，便签未隐藏");
     });
+    const desktopVisibility = listen<string>('desktop-visibility-changed', ({ payload }) => {
+      if (payload !== note.id) void layoutEdges().catch(error => { status = errorText(error); });
+    });
     const movedPromise = win.onMoved(scheduleWindowCapture);
     const scalePromise = win.onScaleChanged(scheduleWindowCapture);
     const resizedPromise = win.onResized(scheduleWindowCapture);
@@ -236,7 +240,7 @@
       const payload = await receiveNoteChange(event.payload);
       if (!payload) return;
       if (payload.id === note.id && ready && payload.op !== 'focus') {
-        if(payload.op==='appearance'&&payload.note){const {theme,customColor,opacity,alwaysOnTop}=payload.note;note={...note,theme,customColor,opacity,alwaysOnTop};return;}
+        if(payload.op==='appearance'&&payload.note){const {theme,customColor,opacity,alwaysOnTop,pinInFullScreen}=payload.note;note={...note,theme,customColor,opacity,alwaysOnTop,pinInFullScreen:pinInFullScreen===true};return;}
         if (!payload.note || payload.note.lifecycle !== 'active' || payload.note.placement !== 'desktop') {
           editor?.flush();
           // Archived, trashed or taken back elsewhere while typing: the note can no longer take
@@ -370,6 +374,7 @@
       resizedPromise.then((fn) => fn());
       scalePromise.then((fn) => fn());
       visibilityPromise.then((fn) => fn());
+      desktopVisibility.then(fn => fn());
       focusPromise.then((fn) => fn());
       closePromise.then((fn) => fn());
     };
@@ -377,7 +382,7 @@
 
   $effect(() => {
     if (!settingsReady || !ready || isDeleting) return;
-    void setPin(pinned);
+    void setPin(pinned, note.pinInFullScreen).catch(error => { status = `窗口置顶失败：${errorText(error)}`; });
   });
   // Native shadow for "standard"; edge tabs sit flush on the screen edge and keep none.
   let noteShadow = $state<"off" | "light" | "standard">("standard");
@@ -486,13 +491,18 @@
       await captureWindowState();
     }
     assertCurrent();
-    if(note.window.collapsed && note.window.edge) {
-      const target=edgeLayout(Object.values((await notesSnapshot()).notes),normalizeDisplays(await availableMonitors(),isMacPlatform())).get(note.id);
-      if(target?.overflow){overflowHidden=true;return;}
-      if(target)await setWindowBounds(target.bounds,true);
+    await revealCurrentNote();
+  }
+
+  async function revealCurrentNote() {
+    await setDesktopVisibility(true);
+    wantsVisible = true;
+    if (note.window.collapsed && note.window.edge) {
+      await layoutEdges(false);
+    } else {
+      await getCurrentWindow().show();
+      revealed = true;
     }
-    await getCurrentWindow().show();
-    revealed = true;
   }
 
   async function showAllNotes(file: Awaited<ReturnType<typeof loadNotes>>) {
@@ -525,11 +535,12 @@
   async function getVisibleNoteWindows(file: Awaited<ReturnType<typeof loadNotes>>) {
     const windows = await WebviewWindow.getAll();
     const mainNoteId = await invoke<string | null>("main_note_id");
+    const shown = await shownDesktopNotes();
     const result: Array<{ id: string; label: string; lastFocusedAt: number }> = [];
 
     for (const win of windows) {
       const id = win.label === "main" ? mainNoteId : noteIdFromWindowLabel(win.label);
-      if (!id || file.notes[id]?.lifecycle !== 'active' || file.notes[id]?.placement !== 'desktop' || !(await win.isVisible())) continue;
+      if (!id || file.notes[id]?.lifecycle !== 'active' || file.notes[id]?.placement !== 'desktop' || !shown.has(id)) continue;
       result.push({ id, label: win.label, lastFocusedAt: file.notes[id].lastFocusedAt });
     }
 
@@ -606,17 +617,14 @@
     status = `已套用模板：${template.name}`;
   }
 
-  async function setPin(value: boolean) {
-    try {
-      await getCurrentWindow().setAlwaysOnTop(value);
-    } catch {
-      // Browser preview cannot control a native window.
-    }
+  function setPin(pinned: boolean, fullScreen: boolean) {
+    if (mac) return invoke<void>("set_note_pin", { pinned, fullScreen: fullScreen === true });
+    return getCurrentWindow().setAlwaysOnTop(pinned);
   }
 
   async function togglePin() {
     const next = !note.alwaysOnTop;
-    await changeAppearance({ alwaysOnTop: next });
+    await changeAppearance(next ? { alwaysOnTop: true } : { alwaysOnTop: false, pinInFullScreen: false });
     if (note.alwaysOnTop === next) status = next ? "窗口已置顶" : "已取消窗口置顶";
   }
 
@@ -688,12 +696,10 @@
         keepEditor();
       }
       edgeOverflow = 0;
-      overflowHidden = false;
       const nextWin = { ...rememberBounds({ ...note.window, collapsed: false, edge: null }, bounds), collapsed: false, edge: null };
       note = { ...note, window: nextWin };
       await tick();
-      await getCurrentWindow().show();
-      revealed = true;
+      await revealCurrentNote();
       await setWindowBounds(bounds, false, !reducedMotion(), "inOut", 240);
       transitioning = false;
       await saveNoteNow(note, "window");
@@ -726,11 +732,11 @@
       const target = path.toLowerCase().endsWith(".md") ? path : `${path}.md`;
       await invoke("write_markdown_file", {
         path: target,
-        content: note.content,
+        ...markdownExportContent(note.content),
       });
       status = `已导出 ${target.split(/[\\/]/).at(-1)}`;
-    } catch {
-      status = "导出失败，请确认 dialog 插件已安装";
+    } catch (error) {
+      status = `导出失败：${error}`;
     }
   }
 
@@ -748,7 +754,11 @@
         status = "窗口响应超时或状态已改变，便签未隐藏";
         return false;
       }
+      // Finish any older slot animation before hiding. A later peer reflow must leave us hidden.
+      await edgeLayoutWork;
       await getCurrentWindow().hide();
+      wantsVisible = false;
+      await setDesktopVisibility(false);
       if (position) sendBookmark(note.id, 'center', position);
       return true;
     } catch (error) {
@@ -822,7 +832,7 @@
       const display=displayFor(current,displays);if(!display)throw new Error('无法读取显示器工作区');
       const p=display.workArea.position;
       // Dropped first (or alone) on an edge, a tab keeps the height it was dropped at.
-      const edge:Edge=edgePlacement(note.id,{side,display:display.name||`${p.x}:${p.y}`,order:current.y},current,Object.values((await notesSnapshot()).notes),displays);
+      const edge:Edge=edgePlacement(note.id,{side,display:display.name||`${p.x}:${p.y}`,order:current.y},current,Object.values((await notesSnapshot()).notes),displays,await shownDesktopNotes());
       if(!note.window.collapsed) {
         // Shrink straight into the slot: one continuous motion, no intermediate capsule.
         await modeChange;
@@ -983,7 +993,7 @@
       const [current, monitors] = await Promise.all([readWindowBounds(), availableMonitors()]);
       await setWindowBounds(restoreBounds(note.window, current, normalizeDisplays(monitors, isMacPlatform())), Boolean(note.window.collapsed));
     }
-    await getCurrentWindow().setAlwaysOnTop(note.alwaysOnTop);
+    await setPin(note.alwaysOnTop, note.pinInFullScreen);
   }
 
   async function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
@@ -1013,7 +1023,9 @@
   async function modeTarget(current: Bounds, state: NoteWindowState, displays: Display[]): Promise<Bounds> {
     if (state.edge) {
       const peers = Object.values((await notesSnapshot()).notes).map(n => n.id === note.id ? { ...note, window: state } : n);
-      const slot = edgeLayout(peers, displays).get(note.id);
+      const shown = await shownDesktopNotes();
+      shown.add(note.id); // A saved layout may be restored while its window is still hidden.
+      const slot = edgeLayout(peers, displays, shown).get(note.id);
       if (slot) return state.collapsed ? slot.bounds : dockedEditorBounds(slot, state, displays);
     }
     return switchBounds(current, state, Boolean(state.collapsed), displays);
@@ -1106,8 +1118,8 @@
 
   let colorInput = $state<HTMLInputElement>();
   /** Appearance is a note property: optimistic locally, rolled back if the save fails. */
-  async function changeAppearance(patch: Partial<Pick<PinNote, "theme" | "customColor" | "alwaysOnTop" | "opacity">>) {
-    const previous = { theme: note.theme, customColor: note.customColor, alwaysOnTop: note.alwaysOnTop, opacity: note.opacity };
+  async function changeAppearance(patch: Partial<Pick<PinNote, "theme" | "customColor" | "alwaysOnTop" | "pinInFullScreen" | "opacity">>) {
+    const previous = { theme: note.theme, customColor: note.customColor, alwaysOnTop: note.alwaysOnTop, pinInFullScreen: note.pinInFullScreen, opacity: note.opacity };
     const base = { ...note };
     note = { ...note, ...patch };
     try { await noteOperation(base, "appearance", { patch }); }
@@ -1157,27 +1169,34 @@
     return `${normalizeShortcut(shortcuts.toggleWindow)}\n${normalizeShortcut(shortcuts.newNote)}\n${normalizeShortcut(shortcuts.quickCapture)}`;
   }
   async function layoutEdges(animate = true) {
-    if (!ready || dragging || transitioning || !note.window.collapsed || !note.window.edge) return;
-    if (layingOut) { relayout = true; return; }
+    const eligible = () => wantsVisible && ready && !document.body.inert && !dragging && !transitioning && note.window.collapsed && note.window.edge;
+    if (!eligible()) return;
+    if (edgeLayoutWork) { relayout = true; return edgeLayoutWork; }
+    if (layingOut) return;
     layingOut = true;
-    try {
+    edgeLayoutWork = (async () => {
       do {
         relayout = false;
         const win = getCurrentWindow();
-        const entries = edgeLayout(Object.values((await notesSnapshot()).notes), normalizeDisplays(await availableMonitors(), isMacPlatform()));
-        const target = entries.get(note.id);
-        if(target?.overflow) { if(!overflowHidden){ overflowHidden=true; await win.hide(); } }
-        else if(target) {
-          edgeOverflow = target.extra;
-          const current = await readWindowBounds();
-          const b = target.bounds;
-          const changed = Math.abs(current.x - b.x) > 1 || Math.abs(current.y - b.y) > 1 || Math.abs(current.width - b.width) > 1 || Math.abs(current.height - b.height) > 1;
-          // Peers glide into freed slots; unchanged tabs are left alone.
-          if (changed) await setWindowBounds(b, true, animate && !overflowHidden && !reducedMotion() && await win.isVisible(), "inOut", 200);
-          if(overflowHidden){overflowHidden=false;await win.show();}
+        const [file, monitors, shown, visible] = await Promise.all([notesSnapshot(), availableMonitors(), shownDesktopNotes(), win.isVisible()]);
+        if (!eligible() || !shown.has(note.id)) break;
+        const target = edgeLayout(Object.values(file.notes), normalizeDisplays(monitors, isMacPlatform()), shown).get(note.id);
+        edgeOverflow = target?.extra ?? 0;
+        if (target?.overflow) {
+          if (visible) await win.hide();
+        } else {
+          if (target) {
+            const current = await readWindowBounds();
+            const b = target.bounds;
+            const changed = Math.abs(current.x - b.x) > 1 || Math.abs(current.y - b.y) > 1 || Math.abs(current.width - b.width) > 1 || Math.abs(current.height - b.height) > 1;
+            if (changed && eligible()) await setWindowBounds(b, true, animate && visible && !reducedMotion(), "inOut", 200);
+          }
+          if (!visible && eligible()) await win.show();
+          revealed = true;
         }
-      } while (relayout && note.window.collapsed && note.window.edge);
-    } finally { layingOut = false; relayout = false; }
+      } while (relayout && eligible());
+    })().finally(() => { layingOut = false; relayout = false; edgeLayoutWork = undefined; });
+    return edgeLayoutWork;
   }
   function hoverPreview(inside: boolean, pressed = false) {
     hovering = inside && !pressed;
@@ -1244,6 +1263,7 @@
   onTitleChange={updateTitle}
   onOpacityChange={updateOpacity}
   onTogglePin={togglePin}
+  onToggleFullScreenPin={mac ? () => void changeAppearance({ alwaysOnTop: true, pinInFullScreen: !noteSettings.pinInFullScreen }) : undefined}
   onToggleSource={toggleSource}
   onOpenNotes={openNoteList}
   onOpenTemplates={() => {
