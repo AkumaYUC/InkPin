@@ -1,6 +1,16 @@
 import { emit, emitTo, listen } from '@tauri-apps/api/event';
+import type { NoteWindowState, PinNote } from './notesStore';
 
 type Released = { id: string; ok: boolean; message?: string };
+
+export function reconcileDesktopTakeover(current: PinNote, fresh: PinNote | undefined, nextWindow: NoteWindowState) {
+  if (!fresh || fresh.lifecycle !== 'active' || fresh.placement !== 'desktop') {
+    throw new Error('便签已不在桌面，无法展开编辑');
+  }
+  const contentChanged = fresh.content !== current.content;
+  const updated = contentChanged || fresh.title !== current.title || fresh.revision > current.revision;
+  return { note: { ...(updated ? fresh : current), window: nextWindow }, contentChanged, updated };
+}
 
 /**
  * A desktop note window asks the center to save and give up its editor for `id`

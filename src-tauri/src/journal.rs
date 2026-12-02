@@ -45,6 +45,16 @@ pub struct ChecklistItem<'a> {
     pub text: &'a str,
 }
 
+// Match JavaScript's \s and trim() for task text, including imported BOMs.
+fn checklist_whitespace(ch: char) -> bool {
+    ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{0085}')
+}
+
+// A tab or a Unicode space separator (Zs), excluding vertical whitespace.
+fn horizontal_space(ch: char) -> bool {
+    ch == '\t' || (ch.is_whitespace() && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+
 /// Locate list checkboxes in the original Markdown, skipping fenced code.
 pub fn checklist_items(content: &str) -> impl Iterator<Item = ChecklistItem<'_>> {
     let mut fence: Option<(char, usize)> = None;
@@ -52,7 +62,8 @@ pub fn checklist_items(content: &str) -> impl Iterator<Item = ChecklistItem<'_>>
     content.split('\n').enumerate().filter_map(move |(index, raw)| {
         let start = offset;
         offset += raw.len() + 1;
-        let line = raw.trim_start();
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        let line = raw.trim_start_matches(checklist_whitespace);
         if raw[..raw.len() - line.len()].chars().count() <= 3 {
             let marker = line
                 .chars()
@@ -62,8 +73,9 @@ pub fn checklist_items(content: &str) -> impl Iterator<Item = ChecklistItem<'_>>
                 .filter(|&(_, len)| len >= 3);
             if let Some((ch, len)) = marker {
                 match fence {
-                    None => fence = Some((ch, len)),
-                    Some((open_ch, open_len)) if open_ch == ch && len >= open_len => fence = None,
+                    None if ch == '~' || !line[len..].contains('`') => fence = Some((ch, len)),
+                    Some((open_ch, open_len)) if open_ch == ch && len >= open_len
+                        && line[len..].trim_matches(checklist_whitespace).is_empty() => fence = None,
                     _ => {}
                 }
                 return None;
@@ -78,15 +90,20 @@ pub fn checklist_items(content: &str) -> impl Iterator<Item = ChecklistItem<'_>>
         } else {
             line.strip_prefix(['-', '*', '+'])?
         };
-        let marker = after_bullet.strip_prefix(char::is_whitespace)?.trim_start();
+        let marker = after_bullet.strip_prefix(horizontal_space)?.trim_start_matches(horizontal_space);
         let checked = match marker.as_bytes() {
             [b'[', b' ', b']', ..] => false,
             [b'[', b'x' | b'X', b']', ..] => true,
             _ => return None,
         };
         let text = &marker[3..];
-        if !text.is_empty() && !text.starts_with(char::is_whitespace) { return None; }
-        Some(ChecklistItem { line: index, mark_offset: start + raw.len() - marker.len() + 1, checked, text: text.trim() })
+        if !text.is_empty() && !text.starts_with(checklist_whitespace) { return None; }
+        Some(ChecklistItem {
+            line: index,
+            mark_offset: start + raw.len() - marker.len() + 1,
+            checked,
+            text: text.trim_matches(checklist_whitespace),
+        })
     })
 }
 
@@ -234,6 +251,28 @@ pub fn load_activity(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checklist_matches_shared_cases() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/checklist-cases.json")).unwrap();
+        for case in cases {
+            let lf = case["markdown"].as_str().unwrap().replace("\r\n", "\n");
+            for markdown in [lf.replace('\n', "\r\n"), lf] {
+                let items: Vec<_> = checklist_items(&markdown)
+                    .map(|item| {
+                        let mark = &markdown[item.mark_offset - 1..item.mark_offset + 2];
+                        if item.checked {
+                            assert!(matches!(mark, "[x]" | "[X]"), "{}", case["name"]);
+                        } else {
+                            assert_eq!(mark, "[ ]", "{}", case["name"]);
+                        }
+                        json!({"lineIndex": item.line, "checked": item.checked, "text": item.text})
+                    })
+                    .collect();
+                assert_eq!(json!(items), case["items"], "{}", case["name"]);
+                assert_eq!(json!({"total": items.len(), "done": ticked(&markdown)}), case["progress"], "{}", case["name"]);
+            }
+        }
+    }
     #[test]
     fn ticked_items_are_counted_in_any_list_style() {
         assert_eq!(
