@@ -1,12 +1,11 @@
-import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { listenWindowCommand, requestWindowCommand } from "./windowCommand";
 import { invoke } from "@tauri-apps/api/core";
 import type { NoteWindowState } from './notesStore';
 
 const REQUEST_EVENT = "window-visibility-request";
 const ACK_EVENT = "window-visibility-complete";
-type VisibilityRequest = { requestId: string; visible: boolean; expiresAt: number; layout?: NoteWindowState };
-type VisibilityAck = { requestId: string; success: boolean; message?: string };
+type VisibilityRequest = { visible: boolean; layout?: NoteWindowState };
 
 /** Includes overflowed tabs so they can take a slot when another note leaves. */
 export async function shownDesktopNotes() {
@@ -16,74 +15,12 @@ export function setDesktopVisibility(shown: boolean) {
   return invoke<void>('set_desktop_visibility', { shown });
 }
 
-export async function requestWindowVisibility(label: string, visible: boolean, layout?: NoteWindowState): Promise<void> {
-  const requestId = crypto.randomUUID();
-  let resolve!: () => void;
-  let reject!: (error: unknown) => void;
-  const completed = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  const unlisten = await listen<VisibilityAck>(ACK_EVENT, ({ payload }) => {
-    if (payload.requestId !== requestId) return;
-    if (payload.success) resolve();
-    else reject(new Error(payload.message || "窗口显示状态切换失败"));
-  });
-  const request: VisibilityRequest = { requestId, visible, expiresAt: Date.now() + 5000, layout };
-  const timeout = setTimeout(() => reject(new Error("窗口响应超时，请重试")), 5000);
-  let retry: ReturnType<typeof setTimeout>;
-  function send() {
-    void emitTo(label, REQUEST_EVENT, request).catch(reject);
-    retry = setTimeout(send, 250);
-  }
-  try {
-    // Delivery only starts the operation. Its acknowledgement completes it.
-    send();
-    await completed;
-  } finally {
-    clearTimeout(timeout);
-    clearTimeout(retry!);
-    unlisten();
-  }
+export function requestWindowVisibility(label: string, visible: boolean, layout?: NoteWindowState): Promise<void> {
+  return requestWindowCommand<VisibilityRequest>(label, REQUEST_EVENT, ACK_EVENT, { visible, layout },
+    { fallbackError: "窗口显示状态切换失败" });
 }
 
-export async function listenWindowVisibility(handler: (visible: boolean, expiresAt: number, layout?: NoteWindowState) => Promise<void>): Promise<UnlistenFn> {
-  let pending = Promise.resolve();
-  let disposed = false;
-  const results = new Map<string, Promise<VisibilityAck>>();
-  const cleanupTimers = new Set<ReturnType<typeof setTimeout>>();
-  const unlisten = await listen<VisibilityRequest>(REQUEST_EVENT, ({ payload }) => {
-    let result = results.get(payload.requestId);
-    if (!result) {
-      result = pending.then(async (): Promise<VisibilityAck> => {
-        try {
-          if (Date.now() >= payload.expiresAt) throw new Error("窗口请求已超时，请重试");
-          await handler(payload.visible, payload.expiresAt, payload.layout);
-          return { requestId: payload.requestId, success: true };
-        } catch (error) {
-          return { requestId: payload.requestId, success: false,
-            message: error instanceof Error ? error.message : String(error) };
-        }
-      });
-      // Cache before the queued handler starts, including while it is still running.
-      results.set(payload.requestId, result);
-      pending = result.then(() => {});
-      void result.then(() => {
-        if (disposed) return;
-        const timer = setTimeout(() => {
-          results.delete(payload.requestId);
-          cleanupTimers.delete(timer);
-        }, 5000);
-        cleanupTimers.add(timer);
-      });
-    }
-    // Duplicates replay the same result without enqueuing another operation.
-    void result.then(ack => emit(ACK_EVENT, ack)).catch(() => {
-      // A lost acknowledgement is retried by the caller without blocking the queue.
-    });
-  }, { target: getCurrentWindow().label });
-  return () => {
-    disposed = true;
-    unlisten();
-    cleanupTimers.forEach(clearTimeout);
-    cleanupTimers.clear();
-    results.clear();
-  };
+export function listenWindowVisibility(handler: (visible: boolean, expiresAt: number, layout?: NoteWindowState) => Promise<void>): Promise<UnlistenFn> {
+  return listenWindowCommand<VisibilityRequest>(REQUEST_EVENT, ACK_EVENT, (payload, expiresAt) =>
+    handler(payload.visible, expiresAt, payload.layout));
 }

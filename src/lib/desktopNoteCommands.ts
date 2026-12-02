@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { emitTo } from '@tauri-apps/api/event';
-import { loadNotes } from './notesStore';
+import { dockEvents, arrangeEvents, requestWindowCommand, type DockRequest, type ArrangeRequest } from './windowCommand';
+import { loadNotes, type PinNote } from './notesStore';
 import { findNoteWindow, openNoteWindow } from './noteWindows';
 import { requestWindowVisibility, shownDesktopNotes } from './windowVisibility';
 import { arrangeDesktopBounds, type Display } from './windowGeometry';
@@ -19,19 +19,35 @@ async function ensureWindow(note: Parameters<typeof openNoteWindow>[0]) {
   return findNoteWindow(note.id);
 }
 
+async function runBatch(notes: PinNote[], action: '收纳' | '排列', execute: (note: PinNote, label: string) => Promise<void>) {
+  let succeeded = 0;
+  let firstError = '';
+  for (const note of notes) {
+    try {
+      const win = await ensureWindow(note);
+      if (!win) throw new Error('找不到桌面便签窗口');
+      await execute(note, win.label);
+      succeeded++;
+    } catch (error) {
+      if (!firstError) firstError = errorText(error) || '窗口操作失败';
+    }
+  }
+  if (!succeeded) return `${action}失败：${firstError}`;
+  const failed = notes.length - succeeded;
+  const count = failed ? `${succeeded}/${notes.length}` : String(succeeded);
+  const summary = action === '收纳' ? `已将 ${count} 张桌面便签收纳到侧边` : `已整齐排列 ${count} 张桌面便签`;
+  return failed ? `${summary}，${failed} 张失败：${firstError}` : summary;
+}
+
 export async function dockAllDesktopNotes() {
   const all = await desktopNotes();
   if (!all.length) return '当前没有桌面便签';
   const pending = all.filter(n => !(n.window?.collapsed && n.window?.edge));
   if (!pending.length) return '所有桌面便签都已收纳在侧边';
-  for (const note of pending) {
-    const win = await ensureWindow(note);
-    if (win) {
-      await emitTo(win.label, 'dock-note-requested', { id: note.id, side: note.window.edge?.side ?? 'right' });
-      await new Promise(r => setTimeout(r, 90));
-    }
-  }
-  return `已将 ${pending.length} 张桌面便签收纳到侧边`;
+  return runBatch(pending, '收纳', (note, label) =>
+    requestWindowCommand<DockRequest>(label, dockEvents.request, dockEvents.ack, {
+      id: note.id, side: note.window.edge?.side ?? 'right',
+    }));
 }
 
 export async function arrangeDesktopNotes(displays: () => Promise<Display[]>) {
@@ -42,13 +58,12 @@ export async function arrangeDesktopNotes(displays: () => Promise<Display[]>) {
   const display = (await displays())[0];
   if (!display) return '无法读取显示器工作区';
   const plan = arrangeDesktopBounds(targets, display);
-  for (const target of targets) {
-    const bounds = plan.get(target.id);
-    if (!bounds) continue;
-    const win = await ensureWindow(target);
-    if (win) await emitTo(win.label, 'arrange-note-requested', { id: target.id, bounds });
-  }
-  return `已整齐排列 ${targets.length} 张桌面便签`;
+  return runBatch(targets, '排列', async (note, label) => {
+    const bounds = plan.get(note.id);
+    if (!bounds) throw new Error('无法计算便签的排列位置');
+    await requestWindowCommand<ArrangeRequest>(label, arrangeEvents.request, arrangeEvents.ack,
+      { id: note.id, bounds }, { timeoutMs: 6000 });
+  });
 }
 
 let visibility = Promise.resolve();

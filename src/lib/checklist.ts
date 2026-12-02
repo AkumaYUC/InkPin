@@ -1,111 +1,91 @@
-// Ignore fenced code so examples never count as actual tasks.
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
-const TASK_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s/;
+const TASK_RE = /^(\s*)(?:[-*+]|\d+[.)])[\t\p{Zs}]+\[([ xX])\](?=\s|$)/u;
+
+function parseTaskLine(line: string) {
+  const match = TASK_RE.exec(line);
+  if (!match) return;
+  return {
+    indent: match[1].length,
+    checked: match[2] !== ' ',
+    markOffset: match[0].length - 2,
+    body: line.slice(match[0].length),
+  };
+}
+
+// Offsets refer to the original document. Parsing uses the text without its line ending.
+function* checklistLines(markdown: string) {
+  let fence = '';
+  let start = 0;
+  let lineIndex = 0;
+  for (const raw of markdown.split('\n')) {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const ending = raw.slice(text.length) + (start + raw.length < markdown.length ? '\n' : '');
+    const marker = FENCE_RE.exec(text);
+    const insideFence = Boolean(fence);
+    if (marker) {
+      const run = marker[1];
+      const rest = text.slice(marker[0].length);
+      if (!fence && (run[0] === '~' || !rest.includes('`'))) {
+        fence = run;
+      } else if (fence && run[0] === fence[0] && run.length >= fence.length && !rest.trim()) {
+        fence = '';
+      }
+    }
+    const task = insideFence || fence ? undefined : parseTaskLine(text);
+    yield { text, ending, start, lineIndex, insideFence, task };
+    start += raw.length + 1;
+    lineIndex++;
+  }
+}
 
 export function checklistProgress(markdown: string) {
-  let fence = ''; let total = 0; let done = 0;
-  for(const line of markdown.split('\n')) {
-    const marker=line.match(FENCE_RE);
-    if(marker) { if(!fence) fence=marker[1]; else if(marker[1][0]===fence[0]&&marker[1].length>=fence.length) fence=''; continue; }
-    if(fence) continue;
-    const task=line.match(TASK_RE);
-    if(task) { total++; if(task[2].toLowerCase()==='x') done++; }
+  let total = 0;
+  let done = 0;
+  for (const { task } of checklistLines(markdown)) {
+    if (!task) continue;
+    total++;
+    if (task.checked) done++;
   }
-  return {total,done};
+  return { total, done };
 }
 
-/**
- * Reorder each contiguous task list block (outside fenced code blocks) so unfinished items
- * stay on top and checked items sink to the bottom, preserving relative order inside each group.
- */
+/** Sink completed peers within each list, keeping continuations attached and line endings in place. */
 export function moveCompletedToBottom(markdown: string): string {
-  const lines = markdown.split('\n');
-  const out: string[] = [];
-  let fence = '';
+  const lines = Array.from(checklistLines(markdown));
   let i = 0;
-
   while (i < lines.length) {
-    const line = lines[i];
-    const marker = line.match(FENCE_RE);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = '';
-      out.push(line);
-      i++;
-      continue;
-    }
-    if (fence) {
-      out.push(line);
-      i++;
-      continue;
-    }
-
-    const firstTask = line.match(TASK_RE);
-    if (!firstTask) {
-      out.push(line);
-      i++;
-      continue;
-    }
-
-    const baseIndent = firstTask[1].length;
-    const openItems: string[][] = [];
-    const doneItems: string[][] = [];
-
-    while (i < lines.length) {
-      const m = lines[i].match(TASK_RE);
-      if (!m || m[1].length !== baseIndent) break;
-      const checked = m[2].toLowerCase() === 'x';
-      const itemLines = [lines[i]];
-      i++;
-      // Keep indented continuation lines attached to this task item.
-      while (i < lines.length && lines[i].trim() !== '') {
-        const nextTask = lines[i].match(TASK_RE);
-        if (nextTask && nextTask[1].length <= baseIndent) break;
-        const nextIndent = lines[i].match(/^(\s*)/)?.[1].length ?? 0;
-        if (nextIndent <= baseIndent) break;
-        itemLines.push(lines[i]);
-        i++;
+    const first = lines[i].task;
+    if (!first) { i++; continue; }
+    const start = i;
+    const items: { checked: boolean; text: string[]; gap?: string }[] = [];
+    while (lines[i]?.task?.indent === first.indent) {
+      const { task, text } = lines[i++];
+      const body = [text];
+      while (i < lines.length && lines[i].text.search(/\S/) > first.indent) {
+        body.push(lines[i++].text);
+        // An indented fence belongs to this item, including its unindented code and closer.
+        while (lines[i]?.insideFence) body.push(lines[i++].text);
       }
-      // Consume a single blank line separating loose list items only when another peer task follows.
-      const hasBlank = i < lines.length && lines[i].trim() === '';
-      const nextPeer = hasBlank && i + 1 < lines.length ? lines[i + 1].match(TASK_RE) : null;
-      if (hasBlank && nextPeer && nextPeer[1].length === baseIndent) {
-        i++;
-      }
-      (checked ? doneItems : openItems).push(itemLines);
-      if (hasBlank && !(nextPeer && nextPeer[1].length === baseIndent)) {
-        out.push(...[...openItems, ...doneItems].flat());
-        out.push('');
-        openItems.length = 0;
-        doneItems.length = 0;
-        i++;
-        break;
-      }
+      // A blank between loose peers stays between items when their lengths differ.
+      const hasGap = lines[i]?.text.trim() === '' && lines[i + 1]?.task?.indent === first.indent;
+      items.push({ checked: task!.checked, text: body, gap: hasGap ? lines[i++].text : undefined });
     }
-    if (openItems.length || doneItems.length) {
-      out.push(...[...openItems, ...doneItems].flat());
+    let dest = start;
+    const sorted = [...items].sort((a, b) => Number(a.checked) - Number(b.checked));
+    for (const [index, item] of sorted.entries()) {
+      for (const text of item.text) lines[dest++].text = text;
+      const gap = items[index].gap;
+      if (gap !== undefined) lines[dest++].text = gap;
     }
   }
-  return out.join('\n');
+  return lines.map(({ text, ending }) => text + ending).join('');
 }
 
-/** Extract all unfinished checklist items (outside fenced code blocks) for rolling over to a new note. */
+/** Extract unfinished items for rolling over to a new note. */
 export function extractOpenTasks(markdown: string): { openMarkdown: string; count: number } {
-  const lines = markdown.split('\n');
-  let fence = '';
   const open: string[] = [];
-  for (const line of lines) {
-    const marker = line.match(FENCE_RE);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = '';
-      continue;
-    }
-    if (fence) continue;
-    const task = line.match(TASK_RE);
-    if (task && task[2] === ' ') {
-      open.push(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+/, '- [ ] '));
-    }
+  for (const { task } of checklistLines(markdown)) {
+    if (task && !task.checked) open.push('- [ ] ' + task.body.trimStart());
   }
   return { openMarkdown: open.join('\n'), count: open.length };
 }
@@ -119,47 +99,24 @@ export function taskToggleError(error: unknown, retry: string): string {
   return `勾选未保存：${message.replace(/^[A-Z_]+:\s*/, '')}`;
 }
 
-/** List all real checklist items (outside fenced code blocks) with their exact 0-based line index. */
+/** List real checklist items with their exact 0-based line index. */
 export function listTasks(markdown: string): ChecklistItem[] {
-  const lines = markdown.split(/\r?\n/);
-  let fence = '';
   const items: ChecklistItem[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const marker = line.match(FENCE_RE);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = '';
-      continue;
-    }
-    if (fence) continue;
-    const task = line.match(/^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]\s+(.*)$/);
-    if (task) {
-      items.push({ lineIndex: i, checked: task[2].toLowerCase() === 'x', text: task[3].trim() });
-    }
+  for (const { lineIndex, task } of checklistLines(markdown)) {
+    if (task) items.push({ lineIndex, checked: task.checked, text: task.body.trim() });
   }
   return items;
 }
 
-/** Toggle `[ ]` <-> `[x]` at an exact 0-based line index, skipping fenced code blocks. */
+/** Change only the mark at an exact 0-based task line. */
 export function toggleTaskAtLine(markdown: string, lineIndex: number): string {
-  const lines = markdown.split('\n');
-  if (lineIndex < 0 || lineIndex >= lines.length) return markdown;
-  let fence = '';
-  for (let i = 0; i <= lineIndex; i++) {
-    const marker = lines[i].match(FENCE_RE);
-    if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = '';
-      if (i === lineIndex) return markdown;
-    }
+  for (const line of checklistLines(markdown)) {
+    if (line.lineIndex !== lineIndex) continue;
+    if (!line.task) break;
+    const mark = line.start + line.task.markOffset;
+    return markdown.slice(0, mark) + (line.task.checked ? ' ' : 'x') + markdown.slice(mark + 1);
   }
-  if (fence) return markdown;
-  const m = lines[lineIndex].match(/^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](\s+.*)$/);
-  if (!m) return markdown;
-  const nextMark = m[2].toLowerCase() === 'x' ? ' ' : 'x';
-  lines[lineIndex] = `${m[1]}[${nextMark}]${m[3]}`;
-  return lines.join('\n');
+  return markdown;
 }
 
 export type CodeBlock = { lang: string; code: string };

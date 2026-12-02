@@ -978,6 +978,22 @@ mod tests {
     }
 
     #[test]
+    fn checklist_toggle_round_trips_empty_tasks_without_trailing_spaces() {
+        for eol in ["\n", "\r\n"] {
+            let mut f = file();
+            let body = ["前文📌", "- [ ]", "- [x]"].join(eol);
+            f["notes"]["a"]["content"] = json!(body);
+            for (revision, checked) in [(1, false), (2, true)] {
+                let req = json!({"op":"toggleTask","owner":"main","id":"a","expectedRevision":revision,
+                    "task":{"lineIndex":1,"text":"","checked":checked}});
+                let saved = mutate(&mut f, &req).unwrap();
+                let expected = if checked { body.clone() } else { body.replacen("[ ]", "[x]", 1) };
+                assert_eq!(saved["content"], expected);
+            }
+        }
+    }
+
+    #[test]
     fn checklist_toggle_waits_for_the_draft_in_either_editor() {
         let drafts = Drafts::default();
         for owner in ["main", "note-a"] {
