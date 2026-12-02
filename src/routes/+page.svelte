@@ -4,7 +4,7 @@
   import { noteOperation, hasLocalEdits, discardPendingSave, markEdited, markSettled, classifyChange, onNoteConflict, keepLocalVersion, takeRemoteVersion, NoteConflictError } from '$lib/notesStore';
   import DraftBanner from '../components/DraftBanner.svelte';
   import { edgeTarget, edgeLayout, edgePlacement, dockedEditorBounds } from '$lib/edgeQueue';
-  import { releaseCenterEditor } from '$lib/editorHandoff';
+  import { reconcileDesktopTakeover, releaseCenterEditor } from '$lib/editorHandoff';
   import { captureBookmark, CompositionPendingError, compositionGuard, receiveBookmark, rememberEditorFocus, restoreBookmark, richPosition, sendBookmark, type Bookmark } from './editorTransfer';
   import { animateWindow, prefersReducedMotion, type Curve } from '$lib/nativeMotion';
   import { showPreview } from '$lib/previewWindow';
@@ -56,6 +56,7 @@
     type NoteWindowState,
     type SaveScope,
   } from "$lib/notesStore";
+  import { dockEvents, arrangeEvents, listenWindowCommand, type DockRequest, type ArrangeRequest } from "$lib/windowCommand";
   import { requestWindowVisibility, listenWindowVisibility, setDesktopVisibility, shownDesktopNotes } from "$lib/windowVisibility";
   import { noteWindowLabel, findNoteWindow, openNoteWindow } from "$lib/noteWindows";
 
@@ -94,6 +95,16 @@
     bookmark = incoming;
     sourceMode = incoming.source;
     editorRevision++;
+  }
+  async function claimDesktopEditor(windowState: NoteWindowState, check?: () => void) {
+    await releaseCenterEditor(note.id);
+    check?.();
+    resumeEditor();
+    const fresh = (await loadNotes()).notes[note.id];
+    check?.();
+    const takeover = reconcileDesktopTakeover(note, fresh, windowState);
+    if (takeover.updated || note.window !== windowState) note = takeover.note;
+    if (takeover.contentChanged) editorRevision++;
   }
   let globalSettings = $state<AppSettings>({ ...defaultSettings });
   let status = $state("正在加载…");
@@ -311,14 +322,10 @@
       }
       status = '提醒到期';
     });
-    const dockRequest = listen<{ id: string; side: 'left' | 'right' }>('dock-note-requested', ({ payload }) => {
-      if (payload.id !== note.id || !ready || isDeleting) return;
-      void dockToEdge(payload.side);
-    }, { target: win.label });
-    const arrangeRequest = listen<{ id: string; bounds: Bounds }>('arrange-note-requested', ({ payload }) => {
-      if (payload.id !== note.id || !ready || isDeleting) return;
-      void arrangeTo(payload.bounds);
-    }, { target: win.label });
+    const dockRequest = listenWindowCommand<DockRequest>(dockEvents.request, dockEvents.ack, ({ id, side }, expiresAt) =>
+      runDesktopLayout('贴边', id, expiresAt, check => applyDockToEdge(side, check)));
+    const arrangeRequest = listenWindowCommand<ArrangeRequest>(arrangeEvents.request, arrangeEvents.ack, ({ id, bounds }, expiresAt) =>
+      runDesktopLayout('排列', id, expiresAt, check => arrangeTo(bounds, check)));
     async function prepareToQuit(attempt: number) {
       if (!quitGuard.begin(attempt)) return;
       document.body.inert = true;
@@ -675,39 +682,89 @@
     }
   }
 
-  async function arrangeTo(bounds: Bounds) {
+  // These commands have separate IPC queues but mutate the same native window.
+  async function withWindowMode(apply: () => Promise<void>) {
+    while (modeChange) await modeChange;
+    const operation = apply();
+    // A failed operation releases the window for the next one while its own caller gets the error.
+    const finished = operation.catch(() => {});
+    modeChange = finished;
+    try { await operation; }
+    finally { if (modeChange === finished) modeChange = undefined; }
+  }
+
+  async function runDesktopLayout(action: string, id: string, expiresAt: number, apply: (check: () => void) => Promise<void>) {
+    const check = () => {
+      if (id !== note.id) throw new Error('目标便签已改变');
+      if (Date.now() >= expiresAt) throw new Error('窗口请求已超时，请重试');
+      if (!ready || isDeleting) throw new Error('便签窗口未就绪或正在关闭');
+      if (document.body.inert) throw new Error('窗口暂时无法操作，请稍后重试');
+      if (dragging) throw new Error('便签正在拖动，请松手后重试');
+    };
     try {
-      await modeChange;
-      if (!ready || isDeleting) return;
-      transitioning = true;
+      await initialization;
+      check();
+      await withWindowMode(async () => {
+        check();
+        if (transitioning) throw new Error('窗口正在切换形态，请重试');
+        await apply(check);
+      });
+    } catch (error) {
+      status = `${action}失败：${errorText(error)}`;
+      throw error;
+    }
+  }
+
+  async function arrangeTo(bounds: Bounds, check: () => void) {
+    templatesOpen = false;
+    const previous = note.window;
+    const previousOverflow = edgeOverflow;
+    const previousEditorAlive = editorAlive;
+    let rollbackBounds: Bounds | undefined;
+    let moved = false;
+    transitioning = true;
+    try {
       hoverPreview(false);
       geometryRevision += 1;
       clearTimeout(windowStateTimer);
+      const originalBounds = await readWindowBounds();
+      check();
       ime.assertReady();
-      editor?.flush();
-      const wasCollapsed = Boolean(note.window.collapsed);
-      if (wasCollapsed) {
-        await releaseCenterEditor(note.id);
-        resumeEditor();
-        const fresh = (await loadNotes()).notes[note.id];
-        if (fresh && (fresh.content !== note.content || fresh.title !== note.title || fresh.revision > note.revision)) {
-          const contentChanged = fresh.content !== note.content;
-          note = { ...fresh, window: note.window };
-          if (contentChanged) editorRevision++;
-        }
+      if (previous.collapsed) {
+        await claimDesktopEditor(previous, check);
         keepEditor();
+      } else {
+        editor?.flush();
       }
+      rollbackBounds = originalBounds;
       edgeOverflow = 0;
       const nextWin = { ...rememberBounds({ ...note.window, collapsed: false, edge: null }, bounds), collapsed: false, edge: null };
       note = { ...note, window: nextWin };
       await tick();
+      check();
+      moved = true;
       await revealCurrentNote();
+      check();
       await setWindowBounds(bounds, false, !reducedMotion(), "inOut", 240);
-      transitioning = false;
-      await saveNoteNow(note, "window");
+      check();
+      // A geometry save may return an older cached body revision after takeover.
+      await saveNoteNow({ ...note }, "window");
     } catch (error) {
+      if (rollbackBounds) {
+        note = { ...note, window: previous };
+        edgeOverflow = previousOverflow;
+        if (previous.collapsed) {
+          if (previousEditorAlive) releaseEditorLater();
+          else editorAlive = false;
+        }
+        if (moved) {
+          await setWindowBounds(rollbackBounds, Boolean(previous.collapsed)).catch(() => {});
+          queueNoteSave("window");
+        }
+      }
+      throw error;
+    } finally {
       transitioning = false;
-      status = `排列失败：${errorText(error)}`;
     }
   }
 
@@ -779,7 +836,7 @@
   }
 
   async function startDrag(event: PointerEvent) {
-    if (event.button !== 0 || isInteractiveElement(event.target) || dragging || transitioning) return;
+    if (event.button !== 0 || isInteractiveElement(event.target) || dragging || transitioning || modeChange) return;
 
     try {
       dragging = true; hoverPreview(false);
@@ -794,15 +851,19 @@
         await new Promise(resolve=>setTimeout(resolve,60));
       }
       const bounds = await readWindowBounds();
-      dragging = false; edgeHint = '';
+      edgeHint = '';
       // A press without movement (e.g. on the title bar of a note opened from its tab)
       // must not re-dock or undock it.
       if (Math.abs(bounds.x - start.x) < 4 * bounds.scaleFactor && Math.abs(bounds.y - start.y) < 4 * bounds.scaleFactor) return;
       const displays=normalizeDisplays(await availableMonitors(), isMacPlatform());
       // A docked tab can always slide along its edge; snapping a free note needs the setting.
       const edge = globalSettings.behavior.edgeSnap || note.window.edge ? edgeTarget(bounds, displays) : null;
-      if(edge) await dockToEdge(edge.side,bounds);
-      else await undock(bounds, displays);
+      if (edge) {
+        dragging = false;
+        await dockToEdge(edge.side, bounds);
+      } else {
+        await undock(bounds, displays);
+      }
     } catch(error) {
       status=`贴边或移动失败：${String(error)}`;
     } finally { dragging = false; edgeHint = ''; }
@@ -826,28 +887,37 @@
     await saveNoteNow(note, "window");
   }
 
-  async function dockToEdge(side:'left'|'right', bounds?:Bounds) {
-    try {
-      ime.assertReady();
-      editor?.flush();
-      const current=bounds??await readWindowBounds();const displays=normalizeDisplays(await availableMonitors(),isMacPlatform());
-      const display=displayFor(current,displays);if(!display)throw new Error('无法读取显示器工作区');
-      const p=display.workArea.position;
-      // Dropped first (or alone) on an edge, a tab keeps the height it was dropped at.
-      const edge:Edge=edgePlacement(note.id,{side,display:display.name||`${p.x}:${p.y}`,order:current.y},current,Object.values((await notesSnapshot()).notes),displays,await shownDesktopNotes());
-      if(!note.window.collapsed) {
-        // Shrink straight into the slot: one continuous motion, no intermediate capsule.
-        await modeChange;
-        modeChange = changeWindowMode(edge).finally(() => { modeChange = undefined; });
-        await modeChange;
-        if(!note.window.collapsed)throw new Error('收起失败，请先保存便签');
-      } else {
-        note={...note,window:{...note.window,edge}};
-        await saveNoteNow(note,"window");
-        await layoutEdges();
+  function dockToEdge(side: 'left' | 'right', bounds?: Bounds) {
+    // Local gestures report errors in the window; remote callers also receive a failed acknowledgement.
+    return runDesktopLayout('贴边', note.id, Infinity, check => applyDockToEdge(side, check, bounds)).catch(() => {});
+  }
+
+  async function applyDockToEdge(side: 'left' | 'right', check: () => void, bounds?: Bounds) {
+    ime.assertReady();
+    editor?.flush();
+    const current = bounds ?? await readWindowBounds();
+    const displays = normalizeDisplays(await availableMonitors(), isMacPlatform());
+    const display = displayFor(current, displays);
+    if (!display) throw new Error('无法读取显示器工作区');
+    // Dropped first (or alone) on an edge, a tab keeps the height it was dropped at.
+    const { x, y } = display.workArea.position;
+    const edge = edgePlacement(note.id, { side, display: display.name || `${x}:${y}`, order: current.y },
+      current, Object.values((await notesSnapshot()).notes), displays, await shownDesktopNotes());
+    check();
+    if (!note.window.collapsed) {
+      await changeWindowMode(edge, check);
+    } else {
+      const previous = note.window;
+      note = { ...note, window: { ...previous, edge } };
+      try { await saveNoteNow(note, "window"); }
+      catch (error) {
+        note = { ...note, window: previous };
+        queueNoteSave("window");
+        throw error;
       }
-      status=`已收纳到${side==='left'?'左':'右'}侧 · 向内拖动可移出`;
-    }catch(error){status=`贴边失败：${errorText(error)}`;}
+      await layoutEdges();
+    }
+    status = `已收纳到${side === 'left' ? '左' : '右'}侧 · 向内拖动可移出`;
   }
 
   async function startResize(event: PointerEvent, direction: Parameters<Window["startResizeDragging"]>[0]) {
@@ -998,26 +1068,26 @@
     await getCurrentWindow().setAlwaysOnTop(note.alwaysOnTop);
   }
 
-  async function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
-    await modeChange;
-    const current = () => ready && !isDeleting && !dragging && !transitioning && !document.body.inert && Date.now() < expiresAt;
-    if (!current()) throw new Error('窗口忙，请重试');
-    if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) {
-      // Use the normal editor handoff before switching between editor and capsule.
-      modeChange = changeWindowMode().finally(() => { modeChange = undefined; });
-      await modeChange;
-      if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) throw new Error('窗口模式未切换');
-    }
-    if (!current()) throw new Error('窗口状态已改变，请重试');
-    clearTimeout(windowStateTimer);
-    geometryRevision++;
-    note = { ...note, window: layout };
-    await applyNativeWindowState(true);
-    await saveNoteNow(note, 'window');
+  function restoreGroupLayout(layout: NoteWindowState, expiresAt: number) {
+    return withWindowMode(async () => {
+      const current = () => ready && !isDeleting && !dragging && !transitioning && !document.body.inert && Date.now() < expiresAt;
+      if (!current()) throw new Error('窗口忙，请重试');
+      if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) {
+        // Use the normal editor handoff before switching between editor and capsule.
+        await changeWindowMode();
+        if (Boolean(layout.collapsed) !== Boolean(note.window.collapsed)) throw new Error('窗口模式未切换');
+      }
+      if (!current()) throw new Error('窗口状态已改变，请重试');
+      clearTimeout(windowStateTimer);
+      geometryRevision++;
+      note = { ...note, window: layout };
+      await applyNativeWindowState(true);
+      await saveNoteNow(note, 'window');
+    });
   }
 
   function toggleCollapsed() {
-    if (!ready || isDeleting || transitioning || document.body.inert) return;
+    if (!ready || isDeleting || transitioning || modeChange || document.body.inert) return;
     modeChange = changeWindowMode().finally(() => { modeChange = undefined; });
   }
 
@@ -1033,8 +1103,12 @@
     return switchBounds(current, state, Boolean(state.collapsed), displays);
   }
 
-  async function changeWindowMode(dockEdge?: Edge) {
-    try { ime.assertReady(); } catch (error) { status = errorText(error); return; }
+  async function changeWindowMode(dockEdge?: Edge, check?: () => void) {
+    try { ime.assertReady(); } catch (error) {
+      if (dockEdge) throw error;
+      status = errorText(error);
+      return;
+    }
     const departing = !note.window.collapsed ? captureBookmark(editor?.capture()) : undefined;
     transitioning = true;
     // The capsule/tab unmounts without a pointerleave; dismiss its hover preview explicitly.
@@ -1042,8 +1116,8 @@
     geometryRevision += 1;
     clearTimeout(windowStateTimer);
     templatesOpen = false;
-    editor?.flush();
     const previous = note.window;
+    if (!previous.collapsed) editor?.flush();
     let current: Bounds | undefined;
     let moved = false;
     try {
@@ -1058,19 +1132,12 @@
         // Persist the live editor before shrinking; a failed write keeps it open.
         note = { ...note, window: saved };
         await saveNoteNow(note, "all");
+        check?.();
         ime.assertReady();
         bookmark = departing;
         sendBookmark(note.id, 'center', bookmark);
       } else {
-        // The center may be editing this note; take the editor back with its latest text.
-        await releaseCenterEditor(note.id);
-        resumeEditor();
-        const fresh = (await loadNotes()).notes[note.id];
-        if (fresh && (fresh.content !== note.content || fresh.title !== note.title || fresh.revision > note.revision)) {
-          const contentChanged = fresh.content !== note.content;
-          note = { ...fresh, window: saved };
-          if (contentChanged) editorRevision++;
-        }
+        await claimDesktopEditor(saved, check);
       }
       const next = { ...saved, collapsed };
       const target = await modeTarget(current, next, displays);
@@ -1078,6 +1145,7 @@
         // Fold the expanded note into the capsule/tab spot, then swap in the capsule.
         freeze = { width: current.width, height: current.height };
         await tick();
+        check?.();
         moved = true;
         await setWindowBounds(target, true, animate, "inOut", 220);
         note = { ...note, window: next };
@@ -1092,18 +1160,20 @@
         moved = true;
         await setWindowBounds(target, false, animate, "out", 260);
       }
+      check?.();
       freeze = undefined; opening = false;
       note = { ...note, window: rememberBounds(next, target) };
       transitioning = false;
       if (collapsed) releaseEditorLater();
-      await saveNoteNow(note, "window");
+      await saveNoteNow({ ...note }, "window");
     } catch (error) {
       freeze = undefined; opening = false;
       if (!previous.collapsed) sendBookmark(note.id, 'center');
       note = { ...note, window: previous };
       if (current && moved) await setWindowBounds(current, Boolean(previous.collapsed)).catch(() => undefined);
-      // Replace any failed compact-state save with the rolled-back state for the next retry.
-      queueNoteSave("window");
+      // A rejected takeover has no window change to persist.
+      if (!previous.collapsed || moved) queueNoteSave("window");
+      if (dockEdge) throw error;
       status = `窗口切换失败，已保留原便签：${error instanceof Error ? error.message : String(error)}`;
     } finally {
       transitioning = false;

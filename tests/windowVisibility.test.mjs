@@ -24,9 +24,9 @@ function setup() {
       if (entry.event === event && (target == null || entry.target === target)) entry.handler({ payload });
     }
   }
-  function load(label) {
+  function load(label, moduleName = 'windowVisibility') {
     const exports = {};
-    const source = readFileSync('src/lib/windowVisibility.ts', 'utf8');
+    const source = readFileSync(`src/lib/${moduleName}.ts`, 'utf8');
     const { outputText } = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     });
@@ -35,6 +35,7 @@ function setup() {
       setTimeout(fn, delay) { const id = ++timerId; timers.set(id, { fn, delay, at: now + delay }); return id; },
       clearTimeout(id) { timers.delete(id); },
       require(name) {
+        if (name === './windowCommand') return load(label, 'windowCommand');
         if (name === '@tauri-apps/api/core') return {};
         if (name === '@tauri-apps/api/window') return { getCurrentWindow: () => ({ label }) };
         if (name === '@tauri-apps/api/event') return {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>InkPin 更新日志</title>
-<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.8。">
+<meta name="description" content="InkPin 各版本的新功能、改进和修复，最新版本 1.4.9。">
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://inkpin.moclab.top/changelog/">
 <link rel="icon" type="image/png" sizes="256x256" href="../media/inkpin-app-icon.png">
@@ -22,7 +22,7 @@
   <div class="wrap head-row">
     <div class="head-left">
       <a class="brand" href="../" aria-label="InkPin 首页"><img src="../media/inkpin-app-icon.png" width="32" height="32" alt=""><span>InkPin</span></a>
-      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.8</b><span>更新日志</span></a>
+      <a class="log-chip" href="./" aria-current="page" data-log-chip><b>v1.4.9</b><span>更新日志</span></a>
     </div>
     <nav class="head-nav" aria-label="站点导航"><a href="../#experience">贴边演示</a><a href="../#themes">外观</a></nav>
     <div class="head-actions">
@@ -44,7 +44,8 @@
   </div>
   <div class="wrap guide-layout">
     <nav class="guide-toc" aria-label="版本">
-      <a href="#v1.4.8">1.4.8 <em>最新</em></a>
+      <a href="#v1.4.9">1.4.9 <em>最新</em></a>
+      <a href="#v1.4.8">1.4.8</a>
       <a href="#v1.4.7">1.4.7</a>
       <a href="#v1.4.6">1.4.6</a>
       <a href="#v1.4.5">1.4.5</a>
@@ -63,6 +64,17 @@
       <a href="#v1.3.1">1.3.1</a>
     </nav>
     <article class="guide-content changelog">
+      <section id="v1.4.9" aria-labelledby="v1.4.9-title">
+        <h2 id="v1.4.9-title">1.4.9</h2>
+        <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-12-03">2026-12-03</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.9">发布页</a></p>
+        <p>修复桌面批量收纳与排列的状态误报、收起便签展开接管的一致性，以及空待办和 CRLF 换行下前后端清单识别不一致的问题。</p>
+        <h3>修复</h3>
+        <ul>
+        <li>在便签中心执行「全部收纳」或「整齐排列」时，会等待每个目标桌面便签真正完成操作后再汇报结果；有窗口超时或保存失败时会如实提示成功与失败数量，不再误报全部完成。</li>
+        <li>桌面便签从收起态展开或参与「整齐排列」时共用同一套编辑权移交规则，先等中心保存最新草稿、校验便签仍在桌面，失败时完整回滚窗口状态。</li>
+        <li>统一前端清单与 Rust 后台的待办解析规则：行尾不带空格的空待办（如 <code>- [ ]</code>、<code>- [x]</code>）与 Windows CRLF 换行在待办汇总、悬浮预览和活动统计中保持一致，均可正常计数与勾选。</li>
+        </ul>
+      </section>
       <section id="v1.4.8" aria-labelledby="v1.4.8-title">
         <h2 id="v1.4.8-title">1.4.8</h2>
         <p class="release-meta">驻墨 InkPin<span aria-hidden="true">·</span><time datetime="2026-12-01">2026-12-01</time><span aria-hidden="true">·</span><a href="https://github.com/Zhong0118/InkPin/releases/tag/v1.4.8">发布页</a></p>

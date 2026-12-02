@@ -1,0 +1,80 @@
+[
+  {
+    "name": "list styles and nested tasks",
+    "markdown": "# 今日\n- [ ] first\n- [x] second\n- [X] third\n* [ ] star\n+ [x] plus\n1. [ ] ordered\n  12)\t[X]  核对 [x] 项\t\n      - [ ] 子任务",
+    "items": [
+      { "lineIndex": 1, "checked": false, "text": "first" },
+      { "lineIndex": 2, "checked": true, "text": "second" },
+      { "lineIndex": 3, "checked": true, "text": "third" },
+      { "lineIndex": 4, "checked": false, "text": "star" },
+      { "lineIndex": 5, "checked": true, "text": "plus" },
+      { "lineIndex": 6, "checked": false, "text": "ordered" },
+      { "lineIndex": 7, "checked": true, "text": "核对 [x] 项" },
+      { "lineIndex": 8, "checked": false, "text": "子任务" }
+    ],
+    "progress": { "total": 8, "done": 4 }
+  },
+  {
+    "name": "empty checkboxes",
+    "markdown": "- [ ]\n- [x]\n- [X]\n- [ ] \n- [x]   ",
+    "items": [
+      { "lineIndex": 0, "checked": false, "text": "" },
+      { "lineIndex": 1, "checked": true, "text": "" },
+      { "lineIndex": 2, "checked": true, "text": "" },
+      { "lineIndex": 3, "checked": false, "text": "" },
+      { "lineIndex": 4, "checked": true, "text": "" }
+    ],
+    "progress": { "total": 5, "done": 3 }
+  },
+  {
+    "name": "invalid syntax and non-horizontal list separators",
+    "markdown": "[x] not a list\n-[x] no space\n- [x]tight\n- [xx] bad\n- \t[_] bad\n-\u000b[x] vertical tab\n1.\f[ ] form feed\n+\u2028[x] line separator",
+    "items": [],
+    "progress": { "total": 0, "done": 0 }
+  },
+  {
+    "name": "backticks and tildes use matching closers",
+    "markdown": "````md\n- [ ] hidden\n```\n~~~~\n- [x] hidden\n```` still code\n- [ ] hidden\n`````\t\n- [X] outside\n  ~~~~md\n````\n- [ ] hidden\n~~~\n* [x] hidden\n  ~~~~~\n+ [ ]",
+    "items": [
+      { "lineIndex": 8, "checked": true, "text": "outside" },
+      { "lineIndex": 15, "checked": false, "text": "" }
+    ],
+    "progress": { "total": 2, "done": 1 }
+  },
+  {
+    "name": "CRLF without a final newline",
+    "markdown": "标题📓\r\n- [x]\r\n12)\t[ ]  核对 [x] 项\t\r\n~~~\r\n- [ ] fenced\r\n~~~\r\n- [ ]",
+    "items": [
+      { "lineIndex": 1, "checked": true, "text": "" },
+      { "lineIndex": 2, "checked": false, "text": "核对 [x] 项" },
+      { "lineIndex": 6, "checked": false, "text": "" }
+    ],
+    "progress": { "total": 3, "done": 1 }
+  },
+  {
+    "name": "horizontal Unicode spaces and trimmed text",
+    "markdown": "　- [ ]　核对 \n+\t[X]\t完成\ufeff\n- [ ]\u000b正文\t",
+    "items": [
+      { "lineIndex": 0, "checked": false, "text": "核对" },
+      { "lineIndex": 1, "checked": true, "text": "完成" },
+      { "lineIndex": 2, "checked": false, "text": "正文" }
+    ],
+    "progress": { "total": 3, "done": 1 }
+  },
+  {
+    "name": "a backtick in the info string does not open a backtick fence",
+    "markdown": "```info`suffix\n- [ ] visible\n~~~info`suffix\n- [x] hidden\n~~~",
+    "items": [
+      { "lineIndex": 1, "checked": false, "text": "visible" }
+    ],
+    "progress": { "total": 1, "done": 0 }
+  },
+  {
+    "name": "unclosed fence",
+    "markdown": "- [ ] start\n~~~js\n```js\n1. [x] hidden",
+    "items": [
+      { "lineIndex": 0, "checked": false, "text": "start" }
+    ],
+    "progress": { "total": 1, "done": 0 }
+  }
+]
