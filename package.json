@@ -13,6 +13,12 @@
     "test": "node --test"
   },
   "license": "MIT",
+  "pnpm": {
+    "overrides": {
+      "prosemirror-view": "1.44.1",
+      "dompurify": "3.5.1"
+    }
+  },
   "dependencies": {
     "@milkdown/kit": "^7.21.1",
     "@milkdown/plugin-history": "^7.21.1",

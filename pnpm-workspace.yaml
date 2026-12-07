@@ -1,5 +1,9 @@
 packages:
   - '.'
 
+overrides:
+  prosemirror-view: 1.44.1
+  dompurify: 3.5.1
+
 allowBuilds:
   esbuild: true
