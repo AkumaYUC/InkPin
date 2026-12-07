@@ -550,9 +550,29 @@ fn load_settings(app: AppHandle) -> Result<Option<String>, String> {
     read_optional(data_file(&app, "settings.json")?)
 }
 
+fn validate_markdown_export_path(path: &std::path::Path) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "md" | "markdown" | "txt") {
+        return Err("仅支持导出 .md / .markdown / .txt 文件".into());
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let meta = fs::symlink_metadata(parent).map_err(|e| format!("无法检查导出位置：{e}"))?;
+        if !meta.is_dir() {
+            return Err("导出位置不是普通文件夹".into());
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn write_markdown_file(app: AppHandle, path: String, content: String, assets: Vec<String>) -> Result<Vec<String>, String> {
-    backup::export_markdown(&data_dir(&app)?, std::path::Path::new(&path), &content, &assets)
+    let path = std::path::Path::new(&path);
+    validate_markdown_export_path(path)?;
+    backup::export_markdown(&data_dir(&app)?, path, &content, &assets)
 }
 
 #[tauri::command]
@@ -1412,5 +1432,14 @@ mod tests {
         assert_eq!(recent[1].0, "e");
         assert!(recent[1].1.ends_with('…'));
         assert_eq!(recent[2], ("a".into(), "先把文档写完".into()));
+    }
+
+    #[test]
+    fn markdown_export_paths_are_restricted_to_text_files() {
+        assert!(validate_markdown_export_path(std::path::Path::new("note.md")).is_ok());
+        assert!(validate_markdown_export_path(std::path::Path::new("note.markdown")).is_ok());
+        assert!(validate_markdown_export_path(std::path::Path::new("note.txt")).is_ok());
+        assert!(validate_markdown_export_path(std::path::Path::new("note.html")).is_err());
+        assert!(validate_markdown_export_path(std::path::Path::new("note")).is_err());
     }
 }
