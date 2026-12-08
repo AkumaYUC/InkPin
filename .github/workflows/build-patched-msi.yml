@@ -1,0 +1,54 @@
+name: Build patched Windows MSI
+
+on:
+  push:
+    branches:
+      - build/inkpin-patched
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check frontend
+        run: pnpm check
+
+      - name: Test frontend behavior
+        run: pnpm test
+
+      - name: Build MSI installer
+        shell: bash
+        run: pnpm tauri build --bundles msi --ci --config '{"bundle":{"createUpdaterArtifacts":false}}' -- --locked
+
+      - name: Upload MSI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkPin-patched-windows-x64-msi
+          path: src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 30
